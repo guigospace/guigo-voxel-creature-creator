@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="pt-BR"><head><meta charset="utf-8"><title>Cena de criaturas — cache e LOD</title>
+<!-- GERADO: edite exemplos/cena-criaturas.src.html e rode  npm run montar  (o cena-criaturas.html abre direto do disco; o Three.js vem do CDN). -->
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#1d1b26;color:#e6e1d6;font:13px/1.4 system-ui,Segoe UI,sans-serif}
+  #vista{position:fixed;inset:0}
+  #painel{position:fixed;top:10px;left:10px;width:340px;max-width:calc(100% - 20px);background:#1d1b26ec;border:1px solid #4a4560;border-radius:8px;padding:10px 12px}
+  h1{font-size:15px;margin:0 0 6px;color:#e8b931}
+  .linha{display:flex;gap:8px;align-items:center;margin:6px 0}
+  .linha input[type=range]{flex:1;accent-color:#e8b931}
+  button{background:#2b2838;color:inherit;border:1px solid #4a4560;border-radius:5px;padding:4px 9px;font:inherit;cursor:pointer}
+  button:hover,button.on{border-color:#e8b931}
+  table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+  td{padding:1px 0;vertical-align:top} td:first-child{white-space:nowrap;padding-right:10px} td:last-child{text-align:right;color:#9fd18b}
+  .dica{color:#9a94a8;font-size:11px;margin-top:6px}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"}}</script>
+</head><body>
+<div id="vista"></div>
+<div id="painel">
+  <h1>Cena de criaturas</h1>
+  <div class="linha"><span>Criaturas</span><input type="range" id="qtd" min="5" max="150" step="5" value="40"><b id="qtdTxt">40</b></div>
+  <div class="linha"><button id="girar" class="on">⟳ Girar a câmera</button><button id="recriar">Sortear de novo</button></div>
+  <table>
+    <tr><td>Tipos</td><td id="tipos"></td></tr>
+    <tr><td>Nível 0 / 1 / 2</td><td id="niveis"></td></tr>
+    <tr><td>Chamadas de desenho</td><td id="chamadas"></td></tr>
+    <tr><td>Triângulos</td><td id="tris"></td></tr>
+    <tr><td>Geometrias no cache</td><td id="cache"></td></tr>
+    <tr><td>Quadros por segundo</td><td id="fps"></td></tr>
+  </table>
+  <div class="dica">Cinco tipos andando, todos com cache de partes (partes iguais compartilham geometria e clipes) e LOD (mais longe, menos voxels, e a animação não para).</div>
+</div>
+<script type="module">
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+// ===================== motor + rig + criaturas (embutidos) =====================
+__LIB__
+
+// ===================== cena =====================
+{
+const $ = (id) => document.getElementById(id);
+const PREDEF = { quadruped: QUADRUPED_PRESETS, dragon: DRAGON_PRESETS, bird: BIRD_PRESETS, serpent: SERPENT_PRESETS, octopus: OCTOPUS_PRESETS };
+// peso de cada tipo na multidão (muitos cachorros e aves, poucos dragões)
+const PESOS = [['quadruped', 8], ['bird', 6], ['serpent', 3], ['octopus', 2], ['dragon', 1]];
+const DISTANCIAS = [14, 28];   // o nível 1 começa a 14 m, o 2 a 28 m
+
+const vista = $('vista');
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.shadowMap.enabled = true;
+vista.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x9ec7e8); scene.fog = new THREE.Fog(0x9ec7e8, 30, 75);
+const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 200); camera.position.set(10, 6, 15);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 0.8, 0); controls.enableDamping = true; controls.autoRotate = true; controls.autoRotateSpeed = 0.6; controls.maxPolarAngle = Math.PI * 0.49;
+scene.add(new THREE.HemisphereLight(0xffffff, 0x6a7a4a, 1.6));
+const sol = new THREE.DirectionalLight(0xfff2d8, 2.4); sol.position.set(18, 30, 12); sol.castShadow = true; sol.shadow.mapSize.set(2048, 2048);
+Object.assign(sol.shadow.camera, { left: -26, right: 26, top: 26, bottom: -26, near: 1, far: 90 }); scene.add(sol);
+const chao = new THREE.Mesh(new THREE.CircleGeometry(90, 64), new THREE.MeshStandardMaterial({ color: 0x5d8a46, roughness: 1 }));
+chao.rotation.x = -Math.PI / 2; chao.receiveShadow = true; scene.add(chao);
+function redimensionar() { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); }
+addEventListener('resize', redimensionar); redimensionar();
+
+// ---------- sorteio com semente ----------
+let semente = 20240607;
+const rnd = () => { semente = (semente + 0x6D2B79F5) | 0; let t = Math.imul(semente ^ (semente >>> 15), 1 | semente); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+const escolher = (lista) => lista[Math.floor(rnd() * lista.length)];
+function tipoSorteado() {
+  let r = rnd() * PESOS.reduce((a, [, p]) => a + p, 0);
+  for (const [t, p] of PESOS) { if ((r -= p) < 0) return t; }
+  return PESOS[0][0];
+}
+
+// ---------- criaturas ----------
+let bando = [];
+function limpar() { for (const b of bando) { scene.remove(b.c.group); b.c.dispose(); } bando = []; }
+function criarBando(n) {
+  limpar();
+  const contagem = {};
+  for (let i = 0; i < n; i++) {
+    const tipo = tipoSorteado(), nome = escolher(Object.keys(PREDEF[tipo]));
+    // as predefinições se repetem de propósito: o cache reaproveita geometrias e clipes iguais
+    const c = createCreatureLOD(tipo, PREDEF[tipo][nome], { distances: DISTANCIAS });
+    contagem[tipo] = (contagem[tipo] || 0) + 1;
+    // cada criatura anda numa volta de centro e raio próprios, na velocidade de um passo por ciclo de Walk
+    const raio = 2.5 + rnd() * 5, cx = (rnd() - 0.5) * 32, cz = (rnd() - 0.5) * 32, sentido = rnd() < 0.5 ? 1 : -1;
+    const mixer = new THREE.AnimationMixer(c.group);
+    const andar = mixer.clipAction(c.clips.Walk); andar.time = rnd() * c.clips.Walk.duration; andar.play();
+    const metros = Math.max(c.heightMeters, 0.4) * 1.1;   // m/s
+    c.group.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+    scene.add(c.group);
+    bando.push({ c, mixer, raio, cx, cz, sentido, ang: rnd() * Math.PI * 2, omega: metros / raio });
+  }
+  $('tipos').textContent = Object.entries(contagem).map(([t, k]) => `${creatureType(t).name} ${k}`).join(', ');
+  const g = sharedCharacterCache().stats().geometries;
+  $('cache').textContent = `${g.entries} (${g.hits} reaproveitadas)`;
+}
+
+// ---------- loop ----------
+const relogio = new THREE.Clock();
+let quadros = 0, tempoFps = 0;
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(relogio.getDelta(), 0.1);
+  const niveis = [0, 0, 0];
+  for (const b of bando) {
+    b.ang += b.omega * dt * b.sentido; b.mixer.update(dt);
+    const g = b.c.group;
+    g.position.set(b.cx + Math.cos(b.ang) * b.raio, 0, b.cz + Math.sin(b.ang) * b.raio);
+    g.rotation.y = Math.atan2(-Math.sin(b.ang) * b.sentido, Math.cos(b.ang) * b.sentido);   // olha para onde anda (+Z é a frente)
+    const nv = b.c.lod.update(camera); if (nv >= 0) niveis[nv]++;
+  }
+  controls.update(); renderer.render(scene, camera);
+  quadros++; tempoFps += dt;
+  if (tempoFps >= 0.5) {
+    $('fps').textContent = (quadros / tempoFps).toFixed(0); quadros = 0; tempoFps = 0;
+    $('niveis').textContent = niveis.join(' / '); $('chamadas').textContent = renderer.info.render.calls; $('tris').textContent = (renderer.info.render.triangles / 1000).toFixed(0) + 'k';
+  }
+});
+$('qtd').oninput = (e) => { $('qtdTxt').textContent = e.target.value; criarBando(Number(e.target.value)); };
+$('recriar').onclick = () => { semente = Math.floor(Math.random() * 1e9); criarBando(Number($('qtd').value)); };
+$('girar').onclick = () => { controls.autoRotate = !controls.autoRotate; $('girar').classList.toggle('on', controls.autoRotate); };
+criarBando(40);
+window.cena = { get bando() { return bando; }, criarBando };   // para os testes
+}
+</script></body></html>

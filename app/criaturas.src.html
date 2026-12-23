@@ -1,0 +1,590 @@
+<!DOCTYPE html>
+<html lang="pt-BR"><head><meta charset="utf-8"><title>Criador de Criaturas</title>
+<!-- GERADO: edite app/criaturas.src.html e rode  npm run montar  (o criaturas.html abre direto do disco; o Three.js vem do CDN). -->
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  :root{--bg:#17130f;--painel:#221c16;--borda:#3a2f24;--txt:#efe6d8;--sub:#b3a48e;--ouro:#e0b54a;--ativo:#e0b54a22;--erro:#e0644a}
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--txt);font:14px/1.35 system-ui,Segoe UI,sans-serif;overflow:hidden}
+  #app{display:grid;grid-template-columns:380px 1fr;height:100vh;height:100dvh}
+  #painel{background:var(--painel);border-right:1px solid var(--borda);overflow-y:auto;padding:14px 14px 0;min-height:0}
+  h1{font-size:18px;margin:0 0 4px;color:var(--ouro);letter-spacing:.5px}
+  .sub{color:var(--sub);font-size:12px;margin-bottom:10px}
+  details{border:1px solid var(--borda);border-radius:8px;margin:8px 0;background:#1c1712}
+  summary{cursor:pointer;padding:9px 12px;font-weight:600;list-style:none;display:flex;justify-content:space-between}
+  summary::after{content:'▾';color:var(--sub)} details:not([open]) summary::after{content:'▸'}
+  .sec{padding:4px 12px 12px}
+  .rot{font-size:12px;color:var(--sub);margin:9px 0 4px}
+  .grade{display:flex;flex-wrap:wrap;gap:5px}
+  .op{background:#2a221b;border:1px solid var(--borda);color:var(--txt);border-radius:6px;padding:5px 9px;cursor:pointer;font-size:13px;font-family:inherit}
+  .op:hover{border-color:#6a5640}
+  .op.on{background:var(--ativo);border-color:var(--ouro);color:#fff}
+  .cores{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+  .amostra{width:22px;height:22px;border-radius:5px;border:2px solid #0006;cursor:pointer}
+  .amostra.on{outline:2px solid var(--ouro);outline-offset:1px}
+  input[type=color]{width:34px;height:26px;border:1px solid var(--borda);border-radius:6px;background:none;padding:0;cursor:pointer}
+  input[type=text],input[type=number],select{background:#2a221b;border:1px solid var(--borda);color:var(--txt);border-radius:6px;padding:6px 7px;font:inherit}
+  input[type=text]{width:100%}
+  label.chk{display:flex;gap:8px;align-items:center;cursor:pointer;margin-top:8px}
+  .num{display:grid;grid-template-columns:1fr 38px;gap:8px;align-items:center}
+  .num output{text-align:right;color:var(--ouro);font-variant-numeric:tabular-nums}
+  input[type=range]{width:100%;accent-color:var(--ouro);margin:0}
+  /* tipos e predefinições */
+  #tipos{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:6px}
+  .tipo{display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 4px;font-size:13px}
+  .tipo img,.cartao img{display:block;width:56px;height:56px;border-radius:6px;background:#15110d;object-fit:contain}
+  #predef{display:grid;grid-template-columns:repeat(auto-fill,minmax(82px,1fr));gap:6px}
+  .cartao{display:flex;flex-direction:column;align-items:center;gap:3px;padding:5px 3px;font-size:12px;line-height:1.15;text-align:center}
+  .cartao img{width:72px;height:72px}
+  .tipo img.vazia,.cartao img.vazia{opacity:.35}
+  /* ações fixas no fim do painel */
+  #acoes{position:sticky;bottom:0;margin:12px -14px 0;padding:10px 14px;background:#1a1510;border-top:1px solid var(--borda);display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px}
+  .bt{background:#3a2d1e;border:1px solid #6a5032;color:var(--txt);border-radius:7px;padding:8px 6px;cursor:pointer;font-weight:600;font-size:13px;font-family:inherit}
+  .bt:hover{background:#4a3926} .bt.ouro{background:#6b4f1c;border-color:var(--ouro)}
+  .bt.peq{padding:5px 8px;font-size:12px;font-weight:500}
+  #sorteio{grid-column:span 3;display:grid;grid-template-columns:1fr 92px;gap:6px}
+  #sorteio input{width:100%}
+  /* palco */
+  #vista{display:flex;flex-direction:column;min-width:0;min-height:0}
+  #barra{display:flex;flex-wrap:wrap;gap:5px;justify-content:center;padding:8px 10px;background:#120f0b;border-bottom:1px solid var(--borda)}
+  #palco{position:relative;flex:1;min-height:0;background:#2a2620}
+  #palco canvas{display:block}
+  #vistaBt{position:absolute;top:8px;left:8px;display:flex;gap:5px;flex-wrap:wrap;max-width:calc(100% - 16px)}
+  #vistaBt .op{background:#000a;backdrop-filter:blur(2px)} #vistaBt .op.on{background:#4a3a14cc}
+  #info{position:absolute;bottom:8px;right:10px;color:#fff;font:12px monospace;text-shadow:0 1px 2px #000;text-align:right;max-width:70%}
+  #aviso{position:absolute;left:50%;bottom:34px;transform:translateX(-50%);max-width:90%;background:#000d;border:1px solid var(--ouro);border-radius:8px;padding:8px 12px;font-size:13px;display:none;z-index:3}
+  #aviso.erro{border-color:var(--erro);color:#ffd9d0}
+  #player{display:flex;gap:8px;align-items:center;padding:8px 10px;background:#120f0b;border-top:1px solid var(--borda);flex-wrap:wrap}
+  #trilho{position:relative;flex:1;min-width:150px;height:26px;display:flex;align-items:center}
+  #marca{position:absolute;top:2px;bottom:2px;width:3px;margin-left:-1px;background:var(--ouro);border-radius:2px;pointer-events:none;display:none;box-shadow:0 0 4px #e0b54a}
+  #tempoTxt{font:12px monospace;color:var(--sub);min-width:84px;text-align:center}
+  /* janela estreita: a vista em cima, o painel embaixo */
+  @media (max-width:820px){
+    #app{grid-template-columns:1fr;grid-template-rows:minmax(280px,52%) minmax(0,1fr)}
+    #vista{order:-1} #painel{border-right:0;border-top:1px solid var(--borda)}
+    #barra{padding:5px 6px;gap:4px;max-height:84px;overflow-y:auto} #barra .op{padding:3px 7px;font-size:12px}
+    #player{padding:5px 8px;gap:6px}
+    #info{font-size:11px}
+    #acoes{grid-template-columns:1fr 1fr;position:static;margin-top:14px;padding-bottom:16px}
+    #sorteio{grid-column:span 2}
+    #vistaBt{top:5px;left:5px;gap:4px} #vistaBt .op{padding:3px 7px;font-size:12px}
+    .bt{padding:7px 4px}
+  }
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"}}</script>
+</head><body>
+<div id="app">
+  <div id="painel">
+    <h1>Criador de Criaturas</h1>
+    <div class="sub">Criaturas voxel não humanoides · arraste para girar, roda para aproximar</div>
+    <div class="rot">Tipo</div><div id="tipos"></div>
+    <div class="rot">Nome</div><input type="text" id="name" value="">
+    <details open><summary>Predefinições</summary><div class="sec"><div id="predef"></div></div></details>
+    <div id="controles"></div>
+    <!-- Lugar previsto para as armas das criaturas: a seção só aparece se o tipo (rig) expuser armas (ver montarArmas). -->
+    <details id="secaoArmas" hidden><summary>Armas</summary><div class="sec" id="armas"></div></details>
+    <div id="acoes">
+      <div id="sorteio"><button class="bt" id="aleatorio" title="Sorteia todos os campos do tipo a partir da semente">🎲 Aleatório</button><input type="number" id="semente" min="0" step="1" title="Semente do sorteio (a mesma semente dá a mesma criatura)"></div>
+      <button class="bt" id="voltar" title="Volta à predefinição escolhida (ou ao padrão do tipo)">↺ Predefinição</button>
+      <button class="bt" id="salvar">Salvar JSON</button>
+      <button class="bt" id="carregar">Abrir JSON</button>
+      <button class="bt" id="imagem" style="grid-column:span 1">🖼 Baixar imagem</button>
+      <button class="bt ouro" id="glb" style="grid-column:span 2">Exportar GLB (com animações)</button>
+      <input type="file" id="arquivo" accept=".json,application/json" hidden>
+    </div>
+  </div>
+  <div id="vista">
+    <div id="barra"></div>
+    <div id="palco">
+      <div id="vistaBt">
+        <button class="op" id="girar" title="Gira a câmera sozinha">⟳ Girar</button>
+        <button class="op on" id="regua" title="Régua de altura em metros">📏 Régua</button>
+        <button class="op" id="boneco" title="Boneco de 1,75 m para comparar o tamanho">🧍 Boneco 1,75 m</button>
+        <button class="op" id="enquadrar" title="Enquadra a criatura inteira">⌖ Enquadrar</button>
+      </div>
+      <div id="info"></div>
+      <div id="aviso"></div>
+    </div>
+    <div id="player">
+      <button class="op" id="pausa" title="Pausa ou continua">⏸</button>
+      <div id="trilho"><input type="range" id="tempo" min="0" max="1000" step="1" value="0"><div id="marca" title="Instante do impacto"></div></div>
+      <span id="tempoTxt">0.00 / 0.00 s</span>
+      <select id="vel" title="Velocidade da animação"><option value="0.25">0,25×</option><option value="0.5">0,5×</option><option value="1" selected>1×</option><option value="1.5">1,5×</option><option value="2">2×</option></select>
+    </div>
+  </div>
+</div>
+<script type="module">
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
+// ===================== motor + rig + criaturas (embutidos) =====================
+__LIB__
+
+// ===================== interface =====================
+{   // bloco próprio: os nomes da interface não colidem com os dos módulos colados acima
+const $ = (id) => document.getElementById(id);
+const PREDEFINICOES = { quadruped: QUADRUPED_PRESETS, dragon: DRAGON_PRESETS, bird: BIRD_PRESETS, serpent: SERPENT_PRESETS, octopus: OCTOPUS_PRESETS };
+const ROTULOS_ANIM = { Idle: 'Parado', Walk: 'Andar', Run: 'Correr', Attack: 'Atacar', Hit: 'Dano', Death: 'Morrer', Jump: 'Pular', Sit: 'Sentar',
+  Fly: 'Voar', Glide: 'Planar', TakeOff: 'Decolar', ClawAttack: 'Garras', TailAttack: 'Cauda', Breath: 'Sopro', Coil: 'Enrolar', Swim: 'Nadar', Grab: 'Agarrar' };
+const PALETA_PADRAO = ['2B1E1A', '6B4423', 'B07A44', 'E8E2D0', '9A8A5A', '7A1A1F', '2F4F8F', '3F7D3A', 'C9A227', '4A4A5A'];
+const SEGURAR_FIM = { Death: 1.2, Sit: 1.2 };   // um clipe de uma vez fica na pose final por um instante antes de voltar ao Idle
+
+// ---------- estado ----------
+let tipoAtual = '', atual = null, mixer = null, acao = null, animAtual = 'Idle', presetAtual = '';
+let pausado = false, velocidade = 1, arrastandoTempo = false, voltarEm = 0;
+const downloads = (window.__downloads = []);   // o que foi baixado (nome e blob): serve aos testes
+
+// ---------- cena ----------
+const palco = $('palco');
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+palco.insertBefore(renderer.domElement, palco.firstChild);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x2a2620);
+const camera = new THREE.PerspectiveCamera(35, 1, 0.05, 200);
+camera.position.set(1.6, 1.2, 2.8);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true; controls.update();
+scene.add(new THREE.HemisphereLight(0xfff4e6, 0x3a3020, 1.4));
+const sol = new THREE.DirectionalLight(0xffffff, 2.2); sol.castShadow = true; sol.shadow.mapSize.set(1024, 1024); scene.add(sol); scene.add(sol.target);
+const contra = new THREE.DirectionalLight(0x9ab8ff, 0.8); scene.add(contra);
+const chao = new THREE.Mesh(new THREE.CircleGeometry(1, 64), new THREE.MeshStandardMaterial({ color: 0x4d6b3a, roughness: 1 }));
+chao.rotation.x = -Math.PI / 2; chao.receiveShadow = true; scene.add(chao);
+const borda = new THREE.Mesh(new THREE.RingGeometry(1, 1.04, 64), new THREE.MeshBasicMaterial({ color: 0x8a6a3a }));
+borda.rotation.x = -Math.PI / 2; borda.position.y = 0.002; scene.add(borda);
+function redimensionar() {
+  const w = Math.max(1, palco.clientWidth), h = Math.max(1, palco.clientHeight);
+  renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix();
+}
+new ResizeObserver(redimensionar).observe(palco); redimensionar();
+
+// ---------- escala: régua e boneco ----------
+const escala = new THREE.Group(); scene.add(escala);
+const refRegua = new THREE.Group(), refBoneco = new THREE.Group(); escala.add(refRegua, refBoneco);
+refRegua.visible = true; refBoneco.visible = false;
+const matRef = new THREE.MeshStandardMaterial({ color: 0xe8d9a8, roughness: 0.8 });
+const matBoneco = new THREE.MeshStandardMaterial({ color: 0x8e9bb5, roughness: 0.9, transparent: true, opacity: 0.85 });
+function rotulo(texto) {
+  const c = document.createElement('canvas'); c.width = 160; c.height = 56;
+  const g = c.getContext('2d'); g.fillStyle = '#000b'; g.beginPath(); g.roundRect(2, 2, 156, 52, 12); g.fill();
+  g.fillStyle = '#f3e6bd'; g.font = 'bold 30px system-ui,sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(texto, 80, 30);
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), sizeAttenuation: false, depthTest: false, transparent: true }));
+  s.scale.set(0.06, 0.021, 1); s.renderOrder = 10; return s;
+}
+const fmtM = (m) => String(+m.toFixed(2)).replace('.', ',') + ' m';
+function montarRegua(altura) {
+  for (const o of [...refRegua.children]) { refRegua.remove(o); o.geometry?.dispose(); o.material?.map?.dispose?.(); }
+  const topo = Math.max(0.25, Math.ceil(altura / 0.25) * 0.25), passo = topo <= 1 ? 0.25 : 0.5;
+  const mastro = new THREE.Mesh(new THREE.BoxGeometry(0.012, topo, 0.012), matRef); mastro.position.y = topo / 2; refRegua.add(mastro);
+  for (let h = 0; h <= topo + 1e-6; h += passo / 5) {
+    const grande = Math.abs(h / passo - Math.round(h / passo)) < 1e-6;
+    const t = new THREE.Mesh(new THREE.BoxGeometry(grande ? 0.1 : 0.05, 0.006, 0.006), matRef); t.position.set(grande ? 0.05 : 0.025, h, 0); refRegua.add(t);
+    if (grande && h > 1e-6) { const r = rotulo(fmtM(h)); r.position.set(0.17, h, 0); refRegua.add(r); }
+  }
+}
+function montarBoneco() {
+  const caixa = (w, h, d, x, y, z) => { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), matBoneco); m.position.set(x, y + h / 2, z); m.castShadow = true; refBoneco.add(m); };
+  caixa(0.15, 0.82, 0.15, -0.09, 0, 0); caixa(0.15, 0.82, 0.15, 0.09, 0, 0);          // pernas
+  caixa(0.36, 0.55, 0.2, 0, 0.82, 0);                                                  // tronco
+  caixa(0.1, 0.52, 0.1, -0.23, 0.85, 0); caixa(0.1, 0.52, 0.1, 0.23, 0.85, 0);         // braços
+  caixa(0.2, 0.22, 0.2, 0, 1.53, 0);                                                   // cabeça (topo em 1,75 m)
+  const r = rotulo('1,75 m'); r.position.set(0, 1.92, 0); refBoneco.add(r);
+}
+montarBoneco();
+
+// ---------- criatura ----------
+const cachePartes = true;   // cache compartilhado do rig: trocar de predefinição reaproveita as partes iguais
+let emQuadro = null;        // enquadramento em curso: { alvo, dist, ate }
+function medirCriatura() {
+  atual.group.updateWorldMatrix(true, true);
+  return new THREE.Box3().setFromObject(atual.group);
+}
+/** Enquadra a criatura inteira (e a régua/boneco, se visíveis), mantendo a direção em que a câmera olha. */
+function enquadrar(imediato) {
+  if (!atual) return;
+  const caixa = medirCriatura();
+  if (caixa.isEmpty()) return;
+  const tam = caixa.getSize(new THREE.Vector3()), meia = Math.max(tam.x / 2, tam.y * 0.5, 0.15) + 0.3;
+  // a régua fica ao lado da criatura (e o boneco, mais afastado); a altura delas entra no enquadramento quando visíveis
+  refRegua.position.set(-(meia + 0.05), 0, 0); refBoneco.position.set(-(meia + 0.6), 0, 0);
+  montarRegua(tam.y);
+  const total = caixa.clone();
+  if (refRegua.visible) total.union(new THREE.Box3().setFromObject(refRegua));
+  if (refBoneco.visible) total.union(new THREE.Box3().setFromObject(refBoneco));
+  const centro = total.getCenter(new THREE.Vector3()), raio = Math.max(total.getSize(new THREE.Vector3()).length() / 2, 0.2);
+  const vf = THREE.MathUtils.degToRad(camera.fov), hf = 2 * Math.atan(Math.tan(vf / 2) * camera.aspect);
+  const dist = (raio / Math.sin(Math.min(vf, hf) / 2)) * 1.05;
+  // chão e luzes acompanham o tamanho
+  const r = Math.max(raio * 1.5, 0.8);
+  chao.scale.setScalar(r); borda.scale.setScalar(r);
+  sol.position.set(centro.x + r * 1.2, r * 2.4, centro.z + r * 1.6); sol.target.position.set(centro.x, 0, centro.z);
+  Object.assign(sol.shadow.camera, { left: -r, right: r, top: r, bottom: -r, near: 0.1, far: r * 7 }); sol.shadow.camera.updateProjectionMatrix();
+  contra.position.set(centro.x - r * 2, r, centro.z - r * 2);
+  controls.minDistance = Math.max(0.15, raio * 0.4); controls.maxDistance = dist * 4;
+  camera.far = Math.max(200, dist * 20); camera.updateProjectionMatrix();
+  const alvo = centro.clone(), dir = camera.position.clone().sub(controls.target);
+  if (dir.lengthSq() < 1e-6) dir.set(0.55, 0.38, 0.75);
+  dir.normalize();
+  if (imediato) { controls.target.copy(alvo); camera.position.copy(alvo).addScaledVector(dir, dist); controls.update(); emQuadro = null; }
+  else emQuadro = { alvo, dist, ate: performance.now() + 1500 };
+  atual.raioEnquadrado = raio;
+}
+function rotuloInfo(extra) {
+  let tris = 0; atual.group.traverse((m) => { if (m.isMesh && m.visible && m.geometry.index) tris += m.geometry.index.count / 3; });
+  $('info').textContent = `${atual.heightMeters.toFixed(2).replace('.', ',')} m · ${(tris / 1000).toFixed(1).replace('.', ',')}k triângulos${extra ? ' · ' + extra : ''}`;
+}
+function criar(tipo, cfg) {
+  const t0 = performance.now();
+  const nova = createCreature(tipo, cfg, { cache: cachePartes });
+  if (atual) { atual.dispose(); mixer?.stopAllAction(); }
+  atual = nova; tipoAtual = tipo; scene.add(nova.group);
+  mixer = new THREE.AnimationMixer(nova.group); acao = null; mixer.timeScale = pausado ? 0 : velocidade;
+  mixer.addEventListener('finished', (e) => {
+    if (e.action !== acao) return;
+    voltarEm = SEGURAR_FIM[animAtual] ?? 0.05;   // segundos (de animação) até voltar ao Idle
+  });
+  montarBarraAnim(); tocar(animAtual, true);
+  rotuloInfo(`${(performance.now() - t0).toFixed(0)} ms`);
+}
+/** Aplica uma configuração completa à criatura atual, sem recriar (a animação em curso continua). */
+function aplicarConfig(valores, via) {
+  const antes = atual.heightMeters;
+  const r = via ? via() : atual.updateConfig(valores, { mixer });
+  depoisDaTroca(r);
+  return antes;
+}
+function depoisDaTroca(r) {
+  if (r.actions && acao && r.actions.has(acao)) acao = r.actions.get(acao) || acao;
+  if (!atual.clips[animAtual]) tocar('Idle', true);
+  else if (acao) { /* a ação trocada mantém o tempo */ }
+  montarBarraAnim();
+  rotuloInfo(`troca: ${r.parts.length ? (r.parts.length <= 3 ? r.parts.join(', ') : r.parts.length + ' partes') + (r.clipsChanged ? ' + clipes' : '') : 'nada'} · ${r.ms.toFixed(0)} ms`);
+  // se o tamanho mudou bastante, enquadra de novo
+  const caixa = medirCriatura(), raio = caixa.getSize(new THREE.Vector3()).length() / 2;
+  if (!atual.raioEnquadrado || raio > atual.raioEnquadrado * 1.3 || raio < atual.raioEnquadrado * 0.7) enquadrar(false);
+  sincronizar();
+}
+function trocarTipo(tipo, cfg) {
+  const rig = creatureType(tipo);
+  const predef = PREDEFINICOES[tipo], primeira = predef && Object.keys(predef)[0];
+  if (!cfg) { cfg = primeira ? predef[primeira] : rig.defaults; presetAtual = primeira || ''; }
+  criar(tipo, cfg);
+  montarControles(rig); montarPredefinicoes(rig); montarArmas(rig);
+  sincronizar(); enquadrar(true);
+  document.querySelectorAll('#tipos .tipo').forEach((b) => b.classList.toggle('on', b.dataset.tipo === tipo));
+}
+
+// ---------- animações ----------
+function montarBarraAnim() {
+  const nomes = Object.keys(atual.clips), barra = $('barra');
+  if (barra.dataset.tipo === tipoAtual && barra.dataset.n === String(nomes.length)) return;
+  barra.dataset.tipo = tipoAtual; barra.dataset.n = String(nomes.length); barra.innerHTML = '';
+  for (const n of nomes) {
+    const b = document.createElement('button'); b.className = 'op'; b.dataset.anim = n; b.title = n + (atual.clips[n].userData?.loop === false ? ' (toca uma vez)' : ' (em laço)');
+    b.textContent = (ROTULOS_ANIM[n] || n) + (atual.clips[n].userData?.loop === false ? ' ·1' : '');
+    b.onclick = () => tocar(n);
+    barra.appendChild(b);
+  }
+  marcarAnim();
+}
+function marcarAnim() { document.querySelectorAll('#barra .op').forEach((b) => b.classList.toggle('on', b.dataset.anim === animAtual)); }
+function tocar(n, imediato) {
+  if (!atual) return;
+  if (!atual.clips[n]) n = 'Idle';
+  const clip = atual.clips[n], repete = clip.userData?.loop !== false;
+  const nova = mixer.clipAction(clip);
+  nova.setLoop(repete ? THREE.LoopRepeat : THREE.LoopOnce, Infinity); nova.clampWhenFinished = !repete;
+  nova.reset().play();
+  if (acao && !imediato && acao !== nova) acao.crossFadeTo(nova, 0.2, false);
+  acao = nova; animAtual = n; voltarEm = 0;
+  marcarAnim(); marcarImpacto();
+}
+function marcarImpacto() {
+  const clip = acao?.getClip(), imp = clip?.userData?.impact, m = $('marca');
+  if (typeof imp === 'number' && clip.duration > 0) { m.style.display = 'block'; m.style.left = (imp / clip.duration * 100) + '%'; m.title = `Impacto em ${imp.toFixed(2)} s`; }
+  else m.style.display = 'none';
+}
+$('pausa').onclick = () => { pausado = !pausado; mixer.timeScale = pausado ? 0 : velocidade; $('pausa').textContent = pausado ? '▶' : '⏸'; };
+$('vel').onchange = (e) => { velocidade = Number(e.target.value); mixer.timeScale = pausado ? 0 : velocidade; };
+const tempo = $('tempo');
+tempo.oninput = () => {
+  if (!acao) return;
+  arrastandoTempo = true;
+  const clip = acao.getClip(); acao.paused = false; acao.time = tempo.value / 1000 * clip.duration;
+  const ts = mixer.timeScale; mixer.timeScale = 1; mixer.update(0); mixer.timeScale = ts;
+  voltarEm = 0;
+};
+tempo.onchange = () => { arrastandoTempo = false; };
+
+// ---------- controles montados a partir dos campos ----------
+const norm = (v) => String(v ?? '').toUpperCase();
+function mudarCampo(campo, valor) {
+  const f = creatureType(tipoAtual).fields[campo];
+  aplicarConfig(null, () => atual.setPart(f.group, { [campo]: valor }, { mixer }));
+}
+let pendente = null;   // sliders: junta as mudanças e aplica uma vez por quadro
+function agendar(campo, valor) {
+  if (!pendente) { pendente = {}; requestAnimationFrame(() => { const p = pendente; pendente = null; for (const [c, v] of Object.entries(p)) mudarCampo(c, v); }); }
+  pendente[campo] = valor;
+}
+function montarControles(rig) {
+  const alvo = $('controles'); alvo.innerHTML = '';
+  const rotulos = rig.groupLabels || {};
+  for (const [grupo, campos] of Object.entries(rig.groups)) {
+    const det = document.createElement('details'); det.open = true; det.dataset.grupo = grupo;
+    det.innerHTML = `<summary>${rotulos[grupo] || grupo}</summary><div class="sec"></div>`;
+    const sec = det.lastChild;
+    for (const campo of campos) {
+      const f = rig.fields[campo], box = document.createElement('div'); box.dataset.campo = campo;
+      if (f.type === 'boolean') {
+        box.innerHTML = `<label class="chk"><input type="checkbox"> ${f.label}</label>`;
+        box.querySelector('input').onchange = (e) => mudarCampo(campo, e.target.checked);
+      } else {
+        box.innerHTML = `<div class="rot">${f.label}</div>`;
+        if (f.type === 'option') {
+          const g = document.createElement('div'); g.className = 'grade';
+          for (const [v, rot] of f.options) {
+            const b = document.createElement('button'); b.className = 'op'; b.textContent = rot; b.dataset.v = v; b.onclick = () => mudarCampo(campo, v); g.appendChild(b);
+          }
+          box.appendChild(g);
+        } else if (f.type === 'number') {
+          const w = document.createElement('div'); w.className = 'num';
+          w.innerHTML = `<input type="range" min="${f.min}" max="${f.max}" step="${f.step === 0 ? 'any' : f.step ?? 1}"><output></output>`;
+          const inp = w.firstChild, out = w.lastChild;
+          inp.oninput = () => { out.textContent = inp.value; agendar(campo, Number(inp.value)); };
+          box.appendChild(w);
+        } else {   // color
+          const g = document.createElement('div'); g.className = 'cores';
+          for (const c of rig.palettes[f.palette] || PALETA_PADRAO) {
+            const a = document.createElement('div'); a.className = 'amostra'; a.style.background = '#' + c; a.dataset.v = c; a.title = '#' + c;
+            a.onclick = () => mudarCampo(campo, c); g.appendChild(a);
+          }
+          const inp = document.createElement('input'); inp.type = 'color'; inp.title = 'Escolher outra cor';
+          inp.oninput = () => agendar(campo, inp.value.slice(1).toUpperCase());
+          g.appendChild(inp); box.appendChild(g);
+        }
+      }
+      sec.appendChild(box);
+    }
+    alvo.appendChild(det);
+  }
+}
+/** Reflete a configuração atual nos controles. */
+function sincronizar() {
+  if (!atual) return;
+  const cfg = atual.config, rig = creatureType(tipoAtual);
+  if (document.activeElement !== $('name')) $('name').value = cfg.name || '';
+  for (const [campo, f] of Object.entries(rig.fields)) {
+    const box = document.querySelector(`#controles [data-campo="${campo}"]`); if (!box) continue;
+    const v = cfg[campo];
+    if (f.type === 'boolean') box.querySelector('input').checked = !!v;
+    else if (f.type === 'option') box.querySelectorAll('.op').forEach((b) => b.classList.toggle('on', b.dataset.v === String(v)));
+    else if (f.type === 'number') { const i = box.querySelector('input'); if (document.activeElement !== i) i.value = v; box.querySelector('output').textContent = String(v); }
+    else {
+      box.querySelectorAll('.amostra').forEach((a) => a.classList.toggle('on', norm(a.dataset.v) === norm(v)));
+      const i = box.querySelector('input'); if (document.activeElement !== i) i.value = '#' + String(v).padStart(6, '0');
+    }
+  }
+  document.querySelectorAll('#predef .cartao').forEach((b) => b.classList.toggle('on', b.dataset.pre === presetAtual && mesmaConfig(predefNormalizada(tipoAtual, b.dataset.pre), cfg)));
+}
+const semNome = (c) => { const { name, ...r } = c; return JSON.stringify(r, Object.keys(r).sort()); };
+const mesmaConfig = (a, b) => !!a && semNome(a) === semNome(b);
+const _predefNorm = {};
+function predefNormalizada(tipo, id) {
+  const k = tipo + ':' + id;
+  if (!_predefNorm[k]) { const p = id === '' ? creatureType(tipo).defaults : PREDEFINICOES[tipo]?.[id]; _predefNorm[k] = p ? normalizeCreature(tipo, p, []) : null; }
+  return _predefNorm[k];
+}
+$('name').oninput = (e) => { if (atual) atual.config.name = e.target.value; };
+
+// ---------- armas (lugar previsto) ----------
+// A outra frente do projeto acrescenta armas nas criaturas. Quando o tipo (rig) expuser armas, a seção "Armas" é montada aqui,
+// com a lista vinda do tipo; hoje nenhum tipo expõe, então ela fica escondida. Não depende da API de armas ainda.
+function montarArmas(rig) {
+  const api = rig.weapons || rig.definition?.weapons;
+  $('secaoArmas').hidden = !api;
+  $('armas').innerHTML = '';
+  // if (api) { ...montar os controles de armas a partir de `api` e chamar atual.updateConfig / setPart como nos outros campos }
+}
+
+// ---------- miniaturas ----------
+const miniaturas = new Map();   // 'tipo:id' → dataURL
+let fabrica = null;
+function iniciarFabrica() {
+  if (fabrica) return fabrica;
+  const r = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+  r.setPixelRatio(1); r.setSize(160, 160); r.setClearColor(0x000000, 0);
+  const cena = new THREE.Scene();
+  cena.add(new THREE.HemisphereLight(0xfff4e6, 0x3a3020, 1.5));
+  const l = new THREE.DirectionalLight(0xffffff, 2.2); l.position.set(2, 4, 3); cena.add(l);
+  const l2 = new THREE.DirectionalLight(0x9ab8ff, 0.8); l2.position.set(-3, 2, -3); cena.add(l2);
+  return (fabrica = { r, cena, cam: new THREE.PerspectiveCamera(30, 1, 0.05, 100) });
+}
+function fotografar(tipo, cfg) {
+  const { r, cena, cam } = iniciarFabrica();
+  const c = createCreature(tipo, cfg, { cache: true });
+  cena.add(c.group);
+  const m = new THREE.AnimationMixer(c.group); m.clipAction(c.clips.Idle).play(); m.update(0.0001);
+  c.group.updateWorldMatrix(true, true);
+  const caixa = new THREE.Box3().setFromObject(c.group), centro = caixa.getCenter(new THREE.Vector3());
+  const raio = Math.max(caixa.getSize(new THREE.Vector3()).length() / 2, 0.1);
+  cam.position.copy(centro).addScaledVector(new THREE.Vector3(0.62, 0.34, 0.72).normalize(), raio / Math.sin(THREE.MathUtils.degToRad(cam.fov) / 2) * 0.92);
+  cam.lookAt(centro); r.render(cena, cam);
+  const url = r.domElement.toDataURL('image/png');
+  c.dispose();
+  return url;
+}
+const proximoQuadro = () => new Promise((ok) => requestAnimationFrame(() => ok()));
+const fila = []; let gerando = false;
+/** Gera (uma por quadro, sem travar a página) as miniaturas que faltam e as põe nas imagens com data-mini="tipo:id". `primeiro`: passa à frente da fila. */
+async function gerarMiniaturas(pedidos, primeiro) {
+  if (primeiro) fila.unshift(...pedidos); else fila.push(...pedidos);
+  if (gerando) return;
+  gerando = true;
+  while (fila.length) {
+    const [tipo, id, cfg] = fila.shift(), chave = tipo + ':' + id;
+    if (!miniaturas.has(chave)) {
+      await proximoQuadro();
+      try { miniaturas.set(chave, fotografar(tipo, cfg)); } catch (e) { console.warn('miniatura', chave, e.message); miniaturas.set(chave, ''); }
+    }
+    document.querySelectorAll(`img[data-mini="${chave}"]`).forEach((im) => { const u = miniaturas.get(chave); if (u) { im.src = u; im.classList.remove('vazia'); } });
+  }
+  gerando = false;
+}
+const IMG_VAZIA = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
+function montarTipos() {
+  const alvo = $('tipos'); alvo.innerHTML = '';
+  const pedidos = [];
+  for (const [id, rig] of Object.entries(CREATURE_TYPES)) {
+    const b = document.createElement('button'); b.className = 'op tipo'; b.dataset.tipo = id;
+    b.innerHTML = `<img class="vazia" data-mini="${id}:" alt="" src="${IMG_VAZIA}"><span>${rig.name}</span>`;
+    b.onclick = () => { if (id !== tipoAtual) trocarTipo(id); };
+    alvo.appendChild(b);
+    const predef = PREDEFINICOES[id], primeira = predef && Object.keys(predef)[0];
+    pedidos.push([id, '', primeira ? predef[primeira] : rig.defaults]);
+  }
+  return pedidos;
+}
+function montarPredefinicoes(rig) {
+  const alvo = $('predef'); alvo.innerHTML = '';
+  const predef = PREDEFINICOES[rig.id] || {}, itens = [['', { ...rig.defaults, name: 'Padrão' }], ...Object.entries(predef)];
+  const pedidos = [];
+  for (const [id, cfg] of itens) {
+    const b = document.createElement('button'); b.className = 'op cartao'; b.dataset.pre = id; b.title = cfg.name || id;
+    b.innerHTML = `<img class="vazia" data-mini="${rig.id}:${id === '' ? 'padrao' : id}" alt="" src="${IMG_VAZIA}"><span>${cfg.name || id}</span>`;
+    b.onclick = () => aplicarPredefinicao(id);
+    alvo.appendChild(b);
+    pedidos.push([rig.id, id === '' ? 'padrao' : id, cfg]);
+  }
+  gerarMiniaturas(pedidos, true);
+}
+function aplicarPredefinicao(id) {
+  const cfg = id === '' ? { ...creatureType(tipoAtual).defaults, name: 'Padrão' } : PREDEFINICOES[tipoAtual][id];
+  presetAtual = id; aplicarConfig(normalizeCreature(tipoAtual, cfg, []));
+  enquadrar(false);
+}
+$('voltar').onclick = () => aplicarPredefinicao(presetAtual);
+
+// ---------- sorteio com semente ----------
+function mulberry32(a) { return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+/** Sorteia um valor válido para cada campo do tipo: opções, números dentro dos limites (mais perto do meio do que das pontas), liga/desliga e cores das paletas. */
+function sortear(rig, semente) {
+  const rnd = mulberry32(semente), out = {}, usadas = {};
+  for (const [k, f] of Object.entries(rig.fields)) {
+    if (f.type === 'option') out[k] = f.options[Math.floor(rnd() * f.options.length)][0];
+    else if (f.type === 'boolean') out[k] = rnd() < 0.5;
+    else if (f.type === 'number') {
+      const passo = f.step === 0 ? 0 : f.step || 1, v = f.min + (rnd() + rnd()) / 2 * (f.max - f.min);
+      out[k] = passo ? Math.min(f.max, f.min + Math.round((v - f.min) / passo) * passo) : Math.round(v * 100) / 100;
+    } else {
+      const pal = rig.palettes[f.palette] || PALETA_PADRAO, usa = (usadas[f.palette] ||= new Set());
+      const livres = pal.filter((c) => !usa.has(norm(c))), lista = livres.length ? livres : pal;
+      const c = lista[Math.floor(rnd() * lista.length)]; usa.add(norm(c)); out[k] = c;
+    }
+  }
+  return out;
+}
+$('aleatorio').onclick = () => {
+  const semente = $('semente').value === '' ? Math.floor(Math.random() * 1e6) : Math.floor(Number($('semente').value));
+  $('semente').value = semente + 1;   // a próxima vez sorteia a seguinte (ou digite uma semente para repetir)
+  const rig = creatureType(tipoAtual), cfg = { ...sortear(rig, semente), name: atual.config.name };
+  presetAtual = ''; aplicarConfig(normalizeCreature(tipoAtual, cfg, []));
+  enquadrar(false); aviso(`Sorteio com a semente ${semente}`);
+};
+$('semente').value = Math.floor(Math.random() * 1e6);
+
+// ---------- salvar / abrir / exportar ----------
+function aviso(texto, erro) {
+  const a = $('aviso'); a.textContent = texto; a.classList.toggle('erro', !!erro); a.style.display = 'block';
+  clearTimeout(aviso.t); aviso.t = setTimeout(() => { a.style.display = 'none'; }, erro ? 6000 : 3500);
+}
+function baixar(blob, nome) {
+  downloads.push({ nome, blob });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = nome; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+const nomeArq = () => (atual.config.name || tipoAtual).trim().replace(/[^\p{L}\p{N} _-]/gu, '').replace(/\s+/g, '_') || tipoAtual;
+$('salvar').onclick = () => baixar(new Blob([JSON.stringify(atual.config, null, 2)], { type: 'application/json' }), nomeArq() + '.json');
+$('carregar').onclick = () => $('arquivo').click();
+async function abrirTexto(texto) {
+  let obj;
+  try { obj = JSON.parse(texto); } catch (e) { throw new Error('o arquivo não é um JSON válido'); }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) throw new Error('o arquivo não descreve uma criatura (esperava um objeto JSON)');
+  const tipo = obj.type ?? tipoAtual;
+  if (typeof tipo !== 'string' || !Object.prototype.hasOwnProperty.call(CREATURE_TYPES, tipo)) throw new Error(`tipo de criatura desconhecido: ${JSON.stringify(tipo)} (há: ${Object.keys(CREATURE_TYPES).join(', ')})`);
+  const avisos = [], cfg = normalizeCreature(tipo, obj, avisos);
+  presetAtual = '';
+  if (tipo !== tipoAtual) trocarTipo(tipo, cfg); else { aplicarConfig(cfg); enquadrar(false); }
+  aviso(avisos.length ? 'Aberto com ajustes: ' + avisos.slice(0, 3).join(' · ') + (avisos.length > 3 ? ` (+${avisos.length - 3})` : '') : 'Criatura aberta');
+}
+$('arquivo').onchange = async (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  try { await abrirTexto(await f.text()); } catch (err) { aviso('Arquivo inválido: ' + err.message, true); }
+  e.target.value = '';
+};
+$('imagem').onclick = () => {
+  renderer.render(scene, camera);   // o buffer precisa estar fresco no momento do toBlob
+  renderer.domElement.toBlob((b) => b ? baixar(b, nomeArq() + '.png') : aviso('Não consegui gerar a imagem', true), 'image/png');
+};
+$('glb').onclick = () => {
+  try {
+    // uma versão com a variação de cor gravada nos vértices (o GLB não leva o shader), sem o cache (que compartilha geometrias)
+    const c = createCreature(tipoAtual, atual.config, { bake: 0.04 });
+    // peças só de voxels luminosos têm um grupo de geometria vazio, que o GLTFExporter escreveria como triângulos soltos
+    c.group.traverse((o) => { if (o.isMesh) o.geometry.groups = o.geometry.groups.filter((g) => g.count > 0); });
+    new GLTFExporter().parse(c.group, (res) => { baixar(new Blob([res], { type: 'model/gltf-binary' }), nomeArq() + '.glb'); c.dispose(); },
+      (err) => { c.dispose(); aviso('Erro ao exportar: ' + (err?.message || err), true); }, { binary: true, animations: Object.values(c.clips) });
+  } catch (err) { aviso('Erro ao exportar: ' + err.message, true); }
+};
+
+// ---------- vista ----------
+$('girar').onclick = () => { controls.autoRotate = !controls.autoRotate; $('girar').classList.toggle('on', controls.autoRotate); };
+for (const [id, grupo] of [['regua', refRegua], ['boneco', refBoneco]]) {
+  $(id).onclick = () => { grupo.visible = !grupo.visible; $(id).classList.toggle('on', grupo.visible); enquadrar(false); };
+}
+$('enquadrar').onclick = () => enquadrar(false);
+
+// ---------- loop ----------
+const relogio = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(relogio.getDelta(), 0.1);
+  if (mixer) mixer.update(dt);
+  if (voltarEm > 0 && !pausado && !arrastandoTempo) { voltarEm -= dt * velocidade; if (voltarEm <= 0) { voltarEm = 0; tocar('Idle'); } }
+  if (acao && !arrastandoTempo) {
+    const d = acao.getClip().duration || 1, t = Math.min(acao.time, d);
+    tempo.value = Math.round(t / d * 1000); $('tempoTxt').textContent = `${t.toFixed(2)} / ${d.toFixed(2)} s`;
+  }
+  if (emQuadro) {   // enquadramento suave; some depois de 1,5 s para não brigar com o usuário
+    const k = 1 - Math.exp(-7 * dt), dir = camera.position.clone().sub(controls.target);
+    const d = dir.length() + (emQuadro.dist - dir.length()) * k;
+    controls.target.lerp(emQuadro.alvo, k); camera.position.copy(controls.target).addScaledVector(dir.normalize(), d);
+    if (performance.now() > emQuadro.ate) emQuadro = null;
+  }
+  controls.update(); renderer.render(scene, camera);
+});
+
+// ---------- início ----------
+const pedidosTipos = montarTipos();
+trocarTipo(Object.keys(CREATURE_TYPES)[0]);
+gerarMiniaturas(pedidosTipos);
+window.criador = { get criatura() { return atual; }, get tipo() { return tipoAtual; }, trocarTipo, aplicarPredefinicao, tocar, abrirTexto, sortear, get animacao() { return animAtual; }, get acao() { return acao; } };   // para os testes
+}
+</script></body></html>

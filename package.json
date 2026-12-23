@@ -17,9 +17,13 @@
   ],
   "scripts": {
     "testar": "node testes/criaturas.mjs && node testes/animacoes.mjs",
+    "testar:tipos": "node testes/rodar-tipos.mjs",
+    "testar:pagina": "node testes/pagina.mjs",
     "tipos": "tsc -p tsconfig.json",
     "testar:ts": "tsc -p testes/consumo-ts/tsconfig.json",
-    "previa": "node ferramentas/previa.mjs"
+    "previa": "node ferramentas/previa.mjs",
+    "montar": "node ferramentas/montar-criaturas.mjs",
+    "previas:pagina": "node ferramentas/previas-pagina.mjs"
   },
   "peerDependencies": {
     "guigo-voxel-engine": "^0.3.0",

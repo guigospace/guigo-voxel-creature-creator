@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Prévia da serpente</title>
+<!-- Aberta por ferramentas/previa-serpente.mjs. Parâmetro p (JSON): { cols, tw, th, tiles: [{ cfg, clip, t, az, el, fit, label }] }
+     fit 'clip' = enquadra o clipe todo (câmera fixa, para GIF); 'pose' = enquadra só a pose do quadro. -->
+<script type="importmap">
+{ "imports": {
+  "three": "/node_modules/three/build/three.module.js",
+  "three/addons/": "/node_modules/three/examples/jsm/",
+  "guigo-voxel-engine": "/node_modules/guigo-voxel-engine/src/index.js",
+  "guigo-voxel-rig": "/node_modules/guigo-voxel-rig/src/index.js"
+} }
+</script>
+<style>
+  body { margin: 0; background: #2b2e38; color: #e6e1d6; font: 15px system-ui, sans-serif; }
+  canvas { display: block; }
+  span { position: absolute; padding: 4px 8px; background: #0006; }
+</style>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { createCreature } from '/src/index.js';
+
+const P = JSON.parse(new URLSearchParams(location.search).get('p'));
+const W = P.cols * P.tw, H = Math.ceil(P.tiles.length / P.cols) * P.th;
+const cena = new THREE.Scene(); cena.background = new THREE.Color('#2b2e38');
+cena.add(new THREE.HemisphereLight('#dfe8ff', '#6b6257', 1.7));
+const sol = new THREE.DirectionalLight('#fff4e0', 2.6); sol.position.set(-1.6, 3, 2.4); sol.castShadow = true;
+sol.shadow.mapSize.set(2048, 2048); Object.assign(sol.shadow.camera, { left: -3, right: 3, top: 3, bottom: -3, far: 12 }); sol.shadow.normalBias = 0.01;
+cena.add(sol); cena.add(sol.target);
+const chao = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), new THREE.MeshStandardMaterial({ color: '#4a4f5c', roughness: 1 }));
+chao.rotation.x = -Math.PI / 2; chao.receiveShadow = true; cena.add(chao);
+const regua = new THREE.GridHelper(6, 24, '#6f7688', '#596072'); regua.position.y = 0.001; cena.add(regua);
+
+const render = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+render.setSize(W, H); render.shadowMap.enabled = true; render.setScissorTest(true); document.body.append(render.domElement);
+
+const criaturas = new Map();
+const pega = (cfg) => { const k = JSON.stringify(cfg); if (!criaturas.has(k)) criaturas.set(k, createCreature('serpent', cfg)); return criaturas.get(k); };
+const mixers = new Map();
+function pose(c, clip, t) {
+  let m = mixers.get(c);
+  if (!m) mixers.set(c, m = { mx: new THREE.AnimationMixer(c.group), clip: null });
+  if (m.clip !== clip) { m.mx.stopAllAction(); if (clip) m.mx.clipAction(c.clips[clip]).play(); m.clip = clip; }
+  m.mx.setTime(t);
+  c.group.updateMatrixWorld(true);
+}
+function caixa(c, clip, dur, fit, t) {
+  const b = new THREE.Box3();
+  const ts = fit === 'clip' ? Array.from({ length: 16 }, (_, i) => i / 16 * dur) : [t];
+  for (const x of ts) { pose(c, clip, x); b.union(new THREE.Box3().setFromObject(c.group)); }
+  return b;
+}
+P.tiles.forEach((tile, i) => {
+  const c = pega(tile.cfg), clip = tile.clip, dur = clip ? c.clips[clip].duration : 0;
+  const b = caixa(c, clip, dur, tile.fit || 'clip', tile.t || 0);
+  const centro = b.getCenter(new THREE.Vector3()), raio = b.getSize(new THREE.Vector3()).length() / 2;
+  pose(c, clip, tile.t || 0);
+  cena.add(c.group);
+  const x = (i % P.cols) * P.tw, y = Math.floor(i / P.cols) * P.th, a = (tile.az ?? 38) * Math.PI / 180, el = (tile.el ?? 16) * Math.PI / 180;
+  const cam = new THREE.PerspectiveCamera(24, P.tw / P.th, 0.1, 50);
+  const d = raio * (tile.zoom || 1.0) / Math.sin(12 * Math.PI / 180) / Math.min(1, P.tw / P.th);
+  cam.position.set(centro.x + Math.sin(a) * Math.cos(el) * d, centro.y + Math.sin(el) * d, centro.z + Math.cos(a) * Math.cos(el) * d); cam.lookAt(centro);
+  sol.target.position.copy(centro); sol.position.set(centro.x - 1.6, 3, centro.z + 2.4);
+  render.setViewport(x, H - y - P.th, P.tw, P.th); render.setScissor(x, H - y - P.th, P.tw, P.th); render.render(cena, cam);
+  cena.remove(c.group);
+  if (tile.label) { const s = document.createElement('span'); s.textContent = tile.label; s.style.left = x + 'px'; s.style.top = y + 'px'; document.body.append(s); }
+});
+document.title = 'pronto';
+</script>
+</body>
+</html>

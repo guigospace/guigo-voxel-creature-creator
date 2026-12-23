@@ -8,3 +8,6 @@ export { CREATURE_TYPES, creatureType, registerCreatureType, normalizeCreature, 
 export { createCreatureLOD } from './lod.js';
 export { DRAGON_PRESETS } from './types/dragon.js';
 export { BIRD_PRESETS } from './types/bird.js';
+export { QUADRUPED_PRESETS } from './types/quadruped.js';
+export { SERPENT_PRESETS } from './types/serpent.js';
+export { OCTOPUS_PRESETS } from './types/octopus.js';

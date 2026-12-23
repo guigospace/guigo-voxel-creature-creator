@@ -379,4 +379,4 @@ npm run previa         # prévia de uma criatura em PNG (opções no começo de 
 
 O navegador dos testes e dos prints é o chrome-headless-shell do Playwright (`CHROME_HEADLESS` aponta para outro).
 
-Licença: ainda não definida (`UNLICENSED`).
+Licença: MIT. Veja o arquivo [LICENSE](LICENSE).

@@ -39,5 +39,5 @@
     "three": "0.187.0",
     "typescript": "^5.6.0"
   },
-  "license": "UNLICENSED"
+  "license": "MIT"
 }

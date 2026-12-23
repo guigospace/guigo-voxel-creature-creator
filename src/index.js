@@ -6,3 +6,5 @@ import './types/builtin.js';   // registra os tipos do pacote
 
 export { CREATURE_TYPES, creatureType, registerCreatureType, normalizeCreature, createCreature } from './creature.js';
 export { createCreatureLOD } from './lod.js';
+export { DRAGON_PRESETS } from './types/dragon.js';
+export { BIRD_PRESETS } from './types/bird.js';

@@ -19,7 +19,7 @@ if (process.argv[2] === '--impressao') { console.log(impressao(createCreature('q
 console.log('tipos e configuração');
 {
   assert.ok(CREATURE_TYPES.quadruped && creatureType('quadruped').name === 'Quadrúpede');
-  assert.throws(() => createCreature('dragao'), /tipo de criatura não registrado: "dragao" \(há: quadruped\)/);
+  assert.throws(() => createCreature('dragao'), /tipo de criatura não registrado: "dragao" \(há: quadruped[,)]/);
   assert.throws(() => createCreature('toString'), /não registrado/);
   const def = { id: 'x', bones: [{ name: 'Corpo', pivot: [0, 1, 0], draw: (v) => v.box(-1, 0, -1, 1, 2, 1, 'FFFFFF') }] };
   assert.throws(() => registerCreatureType('ruim', { ...def, bones: [{ name: 'Corpo', parent: 'Nada', pivot: [0, 0, 0] }] }), /rig "ruim" inválido:[\s\S]*osso "Nada" não existe[\s\S]*falta o osso raiz/);

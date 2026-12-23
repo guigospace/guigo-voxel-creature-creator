@@ -3,3 +3,6 @@ import { registerCreatureType } from '../creature.js';
 import { QUADRUPED } from './quadruped.js';
 
 registerCreatureType('quadruped', QUADRUPED);
+import { BIRD } from './bird.js';
+
+registerCreatureType('bird', BIRD);

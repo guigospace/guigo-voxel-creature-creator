@@ -29,7 +29,7 @@ export const OCTOPUS_PRESETS = {
   common: { name: 'Polvo comum' },
   ringed: { name: 'Polvo de anéis', size: 5, tentacles: 8, segments: 5, thickness: 1, pattern: 'rings', skin: 'E8C25A', suckers: 'F5E3A0', markings: '2F6BE0' },
   squid: { name: 'Lula', size: 6, tentacles: 10, segments: 7, thickness: 1, mantle: 'pointed', fins: true, pattern: 'spots', skin: 'E0A9B8', suckers: 'F6E6E6', markings: 'A85A78' },
-  kraken: { name: 'Monstro marinho', size: 12, tentacles: 6, segments: 8, thickness: 4, mantle: 'long', eyes: 'many', pattern: 'spots', skin: '3F6F73', suckers: 'D8C9A0', markings: '1E3A44', iris: 'E0B02A' },
+  kraken: { name: 'Monstro marinho', size: 15, tentacles: 6, segments: 6, thickness: 4, mantle: 'long', eyes: 'many', pattern: 'spots', skin: '3F6F73', suckers: 'D8C9A0', markings: '1E3A44', iris: 'E0B02A' },
   cyclops: { name: 'Olho só', size: 7, tentacles: 5, segments: 4, thickness: 2, eyes: 'one', skin: '7FA23E', suckers: 'EAE0A8', markings: '4E6B22', iris: 'B02A2A' },
   baby: { name: 'Filhote', size: 5, tentacles: 6, segments: 3, thickness: 1, skin: 'F2A0B0', suckers: 'FBE4E4', markings: 'D77A92' },
 };
@@ -65,7 +65,7 @@ function measure(cfg) {
 export const OCTOPUS = {
   id: 'octopus', name: 'Polvo',
   fields: {
-    size: { type: 'number', label: 'Tamanho da cabeça', group: 'body', default: 7, min: 5, max: 12 },
+    size: { type: 'number', label: 'Tamanho da cabeça', group: 'body', default: 7, min: 5, max: 16 },
     mantle: { type: 'option', label: 'Manto', group: 'body', default: 'round', options: [['round', 'Redondo'], ['long', 'Alongado'], ['pointed', 'Pontudo (lula)']] },
     fins: { type: 'boolean', label: 'Nadadeiras', group: 'body', default: false },
     tentacles: { type: 'number', label: 'Tentáculos', group: 'tentacles', default: 8, min: 4, max: 10 },
@@ -245,13 +245,13 @@ function makeProbe(root) {
     }
   };
   visit(root, null);
-  const e = new THREE.Euler(), q = new THREE.Quaternion(), local = new THREE.Matrix4(), one = new THREE.Vector3(1, 1, 1), v = new THREE.Vector3();
-  return function lowest(p) {
+  const e = new THREE.Euler(), q = new THREE.Quaternion(), local = new THREE.Matrix4(), one = new THREE.Vector3(1, 1, 1), v = new THREE.Vector3(), pos = new THREE.Vector3();
+  return function lowest(p, sink = 0) {
     for (const n of nodes) {
       q.copy(n.quat);
       const a = p[n.name];
       if (a) { e.set(a[0] * RAD, a[1] * RAD, a[2] * RAD); q.multiply(new THREE.Quaternion().setFromEuler(e)); }
-      local.compose(n.pos, q, one);
+      local.compose(sink && n.name.startsWith('Base') ? pos.copy(n.pos).setY(n.pos.y + sink * VOXEL) : n.pos, q, one);
       if (n.parent) n.world.multiplyMatrices(n.parent.world, local); else n.world.copy(local);
     }
     let low = Infinity;
@@ -282,7 +282,7 @@ function octopusClips({ clip, chains, m, cfg, root }) {
   const zero = () => 0;
   /** Compensação do giro do corpo (rx, rz, graus) nos tentáculos: eles seguem no chão mesmo com a cabeça inclinada. */
   const level = (tt, rx, rz) => rx * tt.c - rz * tt.s;
-  const frame = (t, p, lift = 0, extra = {}) => ({ t, y: -lowest(p) + lift * VOXEL, p, ...extra });
+  const frame = (t, p, lift = 0, { z = 0, sink = 0 } = {}) => ({ t, y: -lowest(p, sink) + lift * VOXEL, z, p, sink });
   const sample = (dur, fps, fn) => { const n = Math.ceil(dur * fps - 1e-9); return Array.from({ length: n + 1 }, (_, f) => fn(dur * f / n, f / n)); };
   const fins = (p, a) => { if (hasFins) { p.NadadeiraD = [0, a, 0]; p.NadadeiraE = [0, -a, 0]; } };
 
@@ -333,25 +333,30 @@ function octopusClips({ clip, chains, m, cfg, root }) {
   }), true);
 
   // ---------------------------------------------------------------- Attack: recolhe e chicoteia para +Z
-  const aTA = 0.42, aWhip = 0.11, aLag = 0.05, aHold = 0.72, attackDur = 1.15, n = m.n;
-  const impact = aTA + aLag * (n - 1) / n + aWhip;
+  // No impacto os tentáculos ficam esticados para +Z na altura do alvo (cerca de 9 voxels do chão), o corpo avança, e a
+  // pose é segurada por 4 quadros (a 60 por segundo) antes de recuperar.
+  const aTA = 0.42, aWhip = 0.11, aLag = 0.05, attackDur = 1.2, n = m.n;
+  const impact = aTA + aLag * (n - 1) / n + aWhip, aHold = impact + 0.07;
+  const reachLen = m.len.reduce((a, b) => a + b, 0), reachPitch = Math.asin(Math.min(0.75, 9 / reachLen)) / RAD;
   const Attack = clip('Attack', attackDur, sample(attackDur, 60, (t) => {
     const coil = sm(t / aTA), rec = sm((t - aHold) / (attackDur - aHold));
     const strike = (i) => sm((t - aTA - aLag * i / n) / aWhip);
-    const p = { Manto: [-10 * coil + 12 * strike(0) * (1 - rec), 0, 0] };
-    const bodyRx = -7 * coil * (1 - strike(0)) + 9 * strike(0) * (1 - rec);
+    const lunge = strike(0) * (1 - rec);
+    const p = { Manto: [-10 * coil + 14 * lunge, 0, 0] };
+    const bodyRx = -7 * coil * (1 - strike(0)) + 12 * lunge;
     p.Corpo = [bodyRx, 0, 0];
     fins(p, 12 * coil);
     for (const tt of T) {
       if (attackers.includes(tt)) {
         const cocked = (i) => (t < aTA ? coil : 1 - strike(i)), ext = (i) => strike(i) * (1 - rec);
-        arm(p, tt, 48 * cocked(0) + 12 * ext(0) + level(tt, bodyRx, 0), 0,
-          (s, i) => (120 / n) * (0.6 + 0.8 * s) * cocked(i) - 2 * ext(i), (s, i) => 6 * cocked(i) * Math.sin(i));
+        // esticado: a base sobe até a altura do alvo e as juntas ficam retas
+        arm(p, tt, 48 * cocked(0) + reachPitch * ext(0) + level(tt, bodyRx, 0) * (1 - lunge), 0,
+          (s, i) => (120 / n) * (0.6 + 0.8 * s) * cocked(i), (s, i) => 6 * cocked(i) * Math.sin(i));
       } else {
         arm(p, tt, level(tt, bodyRx, 0) - 2 * coil * tt.c, 0, zero, (s) => 10 * coil * (1 - strike(0) * 0.5) * s * (tt.k % 2 ? 1 : -1));
       }
     }
-    return frame(t, p);
+    return frame(t, p, 0, { z: 4 * lunge * VOXEL });
   }), false);
   Attack.userData.impact = Number(impact.toFixed(4));
 
@@ -382,22 +387,32 @@ function octopusClips({ clip, chains, m, cfg, root }) {
     return frame(t, p, 0.8 * k);
   }), false);
 
-  // ---------------------------------------------------------------- Death: murcha e se espalha no chão
-  const deathDur = 2.2;
-  // o manto cai para trás até a ponta quase chegar à altura dos tentáculos (que ficam espalhados no chão embaixo dele)
-  const free = Math.min(1, Math.max(-1, (2 * m.h0 + 2 + m.md - m.yc - m.mantlePivot[1]) / m.ml));
-  const mantleFall = Math.max(0, Math.min({ round: 42, long: 28, pointed: 6 }[cfg.mantle], Math.acos(free) / RAD - m.tilt));
-  const Death = clip('Death', deathDur, sample(deathDur, 24, (t) => {
-    const shudder = t < 0.35 ? Math.sin(TAU * 7 * t) * (1 - t / 0.35) * 3.5 : 0, d = sm((t - 0.15) / 1.4), settle = sm((t - 1.4) / 0.8);
-    const tiltMax = Math.min(1, 2.4 / m.h0), rx = 16 * tiltMax * d, rz = 14 * tiltMax * d + shudder, fall = mantleFall;
-    const p = { Corpo: [rx, 0, rz], Manto: [-fall * d - 8 * shudder, 0, 0] };
+  // ---------------------------------------------------------------- Death: murcha, tomba e se espalha no chão
+  // Sem escala nos ossos: a cabeça desce porque os ossos de giro dos tentáculos sobem em relação a ela (trilha de posição
+  // em Base*) enquanto o corpo desce o mesmo tanto; os tentáculos ficam onde estavam. O manto tomba para um lado.
+  const deathDur = 2.4, sinkMax = Math.max(0, m.yc - m.ry - 0.5), roll = { round: 50, long: 22, pointed: 10 }[cfg.mantle];
+  const deathKeys = sample(deathDur, 24, (t) => {
+    const shudder = t < 0.35 ? Math.sin(TAU * 7 * t) * (1 - t / 0.35) * 3.5 : 0, d = sm((t - 0.15) / 1.5), settle = sm((t - 1.2) / 1);
+    const tiltMax = Math.min(1, 2.4 / m.h0), rx = 20 * tiltMax * d, rz = 18 * tiltMax * d + shudder, sink = sinkMax * d * (cfg.mantle === 'round' ? 0.4 : 0.2);
+    const p = { Corpo: [rx, 0, rz], Manto: [-6 * d - 8 * shudder, 0, roll * d] };
     fins(p, -40 * d);
     for (const tt of T) {
-      const r = hash(tt.k, 3, 5), sg = r < 0.5 ? 1 : -1;
-      arm(p, tt, level(tt, rx, rz) + 3 * shudder, sg * (8 + 14 * r) * d, (s) => -2 * d, (s, i) => sg * (8 + 22 * r) * d * (0.3 + 1.3 * s * s) + settle * sg * 6 * Math.sin(i));
+      const r = hash(tt.k, 3, 5), sg = r < 0.5 ? 1 : -1, ph = hash(tt.k, 9, 1) * TAU;
+      arm(p, tt, level(tt, rx, rz) + 3 * shudder, sg * (10 + 22 * r) * d,
+        (s) => -2 * d, (s, i) => sg * (8 + 20 * r) * d * (0.3 + 1.3 * s * s) + d * 9 * s * Math.sin(ph + 2.2 * t - 0.8 * i) * (1 - 0.6 * settle));
     }
-    return frame(t, p);
-  }), false);
+    return frame(t, p, 0, { sink });
+  });
+  const Death = clip('Death', deathDur, deathKeys, false);
 
-  return { Idle, Walk, Run, Swim, Attack, Grab, Hit, Death };
+  // posição dos ossos de giro: só o Death a muda; os outros clipes a devolvem ao repouso (senão ela ficaria presa)
+  const clips = { Idle, Walk, Run, Swim, Attack, Grab, Hit, Death };
+  for (const tt of T) {
+    const rest = root.getObjectByName(tt.base).position, name = tt.base + '.position';
+    for (const c of Object.values(clips)) {
+      if (c === Death) c.tracks.push(new THREE.VectorKeyframeTrack(name, deathKeys.map((k) => k.t), deathKeys.flatMap((k) => [rest.x, rest.y + k.sink * VOXEL, rest.z])));
+      else c.tracks.push(new THREE.VectorKeyframeTrack(name, [0, c.duration], [rest.x, rest.y, rest.z, rest.x, rest.y, rest.z]));
+    }
+  }
+  return clips;
 }

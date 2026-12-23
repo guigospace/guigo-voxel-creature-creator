@@ -15,18 +15,21 @@ const CLIPES = ['Idle', 'Walk', 'Run', 'Swim', 'Attack', 'Grab', 'Hit', 'Death']
 const PRESETS = Object.entries(OCTOPUS_PRESETS).map(([id, { name, ...cfg }]) => [id, cfg]);
 const EXTREMOS = [
   ['mínimo', { size: 5, tentacles: 4, segments: 3, thickness: 1 }],
-  ['máximo', { size: 12, tentacles: 10, segments: 10, thickness: 4, mantle: 'pointed', fins: true, eyes: 'many', pattern: 'rings' }],
+  ['máximo', { size: 16, tentacles: 10, segments: 10, thickness: 4, mantle: 'pointed', fins: true, eyes: 'many', pattern: 'rings' }],
   ['4 curtos grossos', { tentacles: 4, segments: 3, thickness: 4, mantle: 'long', eyes: 'one', pattern: 'spots', beak: false }],
   ['10 finos longos', { tentacles: 10, segments: 10, thickness: 1, size: 5, mantle: 'pointed', fins: true }],
   ['7 tentáculos', { tentacles: 7, segments: 8, thickness: 3, size: 9, pattern: 'spots', eyes: 'many' }],
   ['5 tentáculos', { tentacles: 5, segments: 4, thickness: 2, size: 8, mantle: 'long', fins: true }],
 ];
 const TODOS = [...PRESETS, ...EXTREMOS];
+// node testes/tipos/octopus.mjs [nomes,separados,por,vírgula]: roda só esses casos nas verificações pesadas (para dividir em processos)
+const ESCOLHA = process.argv[2] ? process.argv[2].split(',') : null;
+const PESADOS = ESCOLHA ? TODOS.filter(([nome]) => ESCOLHA.includes(nome)) : TODOS;
 const PASSO = 1 / 20;
 const LACOS = ['Idle', 'Walk', 'Run', 'Swim'];
 
 console.log('octopus: montagem');
-for (const [nome, cfg] of TODOS) {
+for (const [nome, cfg] of PESADOS) {
   const c = createCreature('octopus', cfg);
   const n = c.config.tentacles;
   const ossos = [], malhas = [];
@@ -66,7 +69,7 @@ console.log('octopus: troca de peças');
 }
 
 console.log('octopus: faces coplanares, chão e colisão');
-for (const [nome, cfg] of TODOS) {
+for (const [nome, cfg] of PESADOS) {
   const c = createCreature('octopus', cfg);
   assert.deepEqual(findCoplanarFaces(c), [], nome + ': faces coplanares');
   for (const clip of Object.values(c.clips)) {
@@ -87,7 +90,7 @@ for (const [nome, cfg] of TODOS) {
 }
 
 console.log('octopus: GLB');
-{
+if (!ESCOLHA || ESCOLHA.includes('glb')) {
   globalThis.FileReader ??= class { readAsArrayBuffer(b) { b.arrayBuffer().then((r) => { this.result = r; this.onloadend?.(); }); } };
   for (const cfg of [{}, OCTOPUS_PRESETS.squid]) {
     const { name, ...resto } = cfg;

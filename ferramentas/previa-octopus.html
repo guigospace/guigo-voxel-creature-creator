@@ -66,11 +66,11 @@ if (modo === 'presets') {
   const loop = clip.userData.loop !== false;
   const tempos = n === 1 ? [Number(q.get('t') || 0)] : Array.from({ length: n }, (_, i) => (loop ? i / n : i / (n - 1)) * clip.duration);
   const box = new THREE.Box3();
-  for (const t of tempos) { mixer.setTime(t); c.group.updateMatrixWorld(true); box.union(new THREE.Box3().setFromObject(c.group)); }
+  for (const t of tempos) { action.paused = false; mixer.setTime(t); c.group.updateMatrixWorld(true); box.union(new THREE.Box3().setFromObject(c.group)); }
   box.min.y = 0;
   const impacto = clip.userData.impact;
   tempos.forEach((t, i) => {
-    mixer.setTime(t);
+    action.paused = false; mixer.setTime(t);
     vista(box, (i % cols) * cw, Math.floor(i / cols) * ch, cw - 2, ch - 2, giro, `${clip.name} ${t.toFixed(2)} s${impacto !== undefined && Math.abs(t - impacto) < clip.duration / n / 2 ? ' · impacto' : ''}`);
   });
 }

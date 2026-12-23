@@ -16,20 +16,20 @@
     "tipos"
   ],
   "scripts": {
-    "testar": "node testes/criaturas.mjs && node testes/animacoes.mjs",
+    "testar": "node testes/criaturas.mjs && node testes/animacoes.mjs && node testes/armas.mjs",
     "tipos": "tsc -p tsconfig.json",
     "testar:ts": "tsc -p testes/consumo-ts/tsconfig.json",
     "previa": "node ferramentas/previa.mjs"
   },
   "peerDependencies": {
     "guigo-voxel-engine": "^0.3.0",
-    "guigo-voxel-rig": "^0.2.0",
+    "guigo-voxel-rig": "^0.3.0",
     "three": ">=0.170.0 <0.188.0"
   },
   "devDependencies": {
     "@types/three": "^0.187.0",
     "guigo-voxel-engine": "git+file:///C:/Users/guilh/Projetos/guigo-voxel-engine#v0.3.0",
-    "guigo-voxel-rig": "git+file:///C:/Users/guilh/Projetos/guigo-voxel-rig#v0.2.0",
+    "guigo-voxel-rig": "git+file:///C:/Users/guilh/Projetos/guigo-voxel-rig#c5d9d1db2566ddceccc4bd7b9c544ad4c8d5bc0a",
     "three": "0.187.0",
     "typescript": "^5.6.0"
   },

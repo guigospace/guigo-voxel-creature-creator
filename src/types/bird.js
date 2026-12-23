@@ -15,6 +15,7 @@
 import * as THREE from 'three';
 import { darken, mix } from 'guigo-voxel-engine';
 import { chainPose } from 'guigo-voxel-rig';
+import { withWeapons } from '../weapons.js';
 
 const VOXEL = 0.025;
 const SEAM = 0.04;
@@ -135,15 +136,16 @@ export const BIRD = {
 
   sockets: ({ m }) => [
     { name: 'boca', type: 'mouth', bone: 'Cabeca', position: [0, m.beakY, m.z1 + m.beakLen] },
-    { name: 'garraD', type: 'claw', bone: 'PeD', position: [0, -1, m.ft], side: 'right' },
-    { name: 'garraE', type: 'claw', bone: 'PeE', position: [0, -1, m.ft], side: 'left' },
-    { name: 'costas', type: 'back', bone: 'Corpo', position: [0, m.bh, 0] },
+    { name: 'garraD', type: 'claw', bone: 'PeD', position: [-0.13, 0.32, m.ft - 1.4], side: 'right' },
+    { name: 'garraE', type: 'claw', bone: 'PeE', position: [0.13, 0.32, m.ft - 1.4], side: 'left' },
+    { name: 'costas', type: 'back', bone: 'Corpo', position: [0, m.bh, Math.min(-Math.round(m.bl * 0.3), m.bl - m.hw - 12)], rotation: [90, 0, 0] },
   ],
   collision: {
     groups: { cabeca: ['Cabeca'], corpo: { only: ['Corpo'] }, cauda: ['Cauda'], asas: ['AsaD', 'AsaE'], pernas: ['CoxaD', 'CoxaE'] },
     pairs: [['cabeca', 'corpo'], ['cabeca', 'asas'], ['cabeca', 'pernas'], ['asas', 'cauda'], ['asas', 'pernas'], ['pernas', 'cauda']],
+    weapons: ['cabeca', 'corpo'],
   },
-  clips: [{ name: 'base', create: baseClips }],
+  clips: [{ name: 'base', create: withWeapons(baseClips) }],
 };
 
 
@@ -340,7 +342,9 @@ const lerpArr = (a, b, u) => a.map((v, i) => v + (b[i] - v) * u);
 function author(ctx) {
   const { root, chains, clip, has } = ctx;
   const bone = new Map(), rest = new Map(), meshes = [];
+  const held = (o) => { for (let b = o; b && b !== root; b = b.parent) if (b.name.startsWith('Encaixe_')) return true; return false; };   // as armas não apoiam ninguém
   root.traverse((o) => {
+    if (held(o)) return;
     if (o.isMesh) meshes.push({ mesh: o, pos: o.geometry.getAttribute('position').array });
     else if (o.name && o !== root) { bone.set(o.name, o); rest.set(o.name, o.quaternion.clone()); }
   });
@@ -518,6 +522,7 @@ function makeClips(ctx, a) {
     clips.Idle = once('Idle', 4.4, merged, { loop: true });
   }
 
+  const talons = !!(ctx.weapons.garraD || ctx.weapons.garraE);   // com armas nas garras, o pé não ergue a ponta contra a barriga
   // ---- Walk e Run: passada em duas pernas, cabeça que vai e vem ----
   const gait = (name, dur, { reach, lift, lean, stance, bob, head, wingOpen = 0, hop = 0 }) => loop(name, dur, (u) => {
     const P = neutral();
@@ -525,7 +530,7 @@ function makeClips(ctx, a) {
       const f = (u + phase) % 1;
       let hip, knee, toe = 0;
       if (f < stance) { const s = f / stance; hip = -reach + 2 * reach * s; knee = 0; }
-      else { const s = (f - stance) / (1 - stance), e = smooth(s); hip = reach - 2 * reach * e; knee = lift * sin(Math.PI * s); toe = -30 * sin(Math.PI * s); }
+      else { const s = (f - stance) / (1 - stance), e = smooth(s); hip = reach - 2 * reach * e; knee = (talons ? 0.6 : 1) * lift * sin(Math.PI * s); toe = (talons ? 14 : -30) * sin(Math.PI * s); }
       return [key, leg(hip, knee, toe, lean)];
     });
     for (const [key, v] of legs) P[key] = v;
@@ -542,7 +547,8 @@ function makeClips(ctx, a) {
 
   // ---- Fly e Glide ----
   const dFly = [0.4, 0.55, 0.75, 1][k];
-  const tuck = (extra = 0) => [...leg(48 + extra, 60, 0)];
+  // com armas nas garras, os pés vão mais baixos e com as pontas para baixo
+  const tuck = (extra = 0) => [...(talons ? (ctx.m.shank < 5 ? leg(4 + extra, 10, 52) : leg(28 + extra, 40, 32)) : leg(48 + extra, 60, 0))];
   const flyPose = (u, L0) => {
     const P = neutral(), s = sin(TAU * u), flex = Math.max(0, cos(TAU * u)), c = cos(TAU * u);
     P.wing = wingPose(
@@ -591,7 +597,7 @@ function makeClips(ctx, a) {
     const lean = 12 - k;
     const strikePose = (p) => ({ ...neutral(), body: [lean, 0, 0], neck: [p, 0, 0], head: [-p * 0.3, 0, 0], jaw: [0], legD: leg(0, 0, 0, lean), legE: leg(0, 0, 0, lean), z: [2.5] });
     // maior mergulho do pescoço em que o bico não fica abaixo dos pés (o corpo não precisa subir)
-    const p = a.fit((v) => { const P = strikePose(v); return a.lowestOf(P, headOnly) >= a.lowestOf(P, legsOnly) - 0.02; }, 0, 48);
+    const p = a.fit((v) => { const P = strikePose(v); return a.lowestOf(P, headOnly) >= a.lowestOf(P, legsOnly) + (talons ? 5 : -0.02); }, 0, 48);
     const back = [-24, 0, 0], open = wingPose([0, 8, 22], [0, 6, 14], [0, 4, 8]);
     clips.Attack = once('Attack', dur, [
       { t: 0.22 * f, ease: 'inOut', body: [-6, 0, 0], neck: back, head: [12, 0, 0], jaw: [12], wing: open, tail: [14, 0, 0], z: [-1] },
@@ -602,18 +608,32 @@ function makeClips(ctx, a) {
       { t: imp + 0.2 * f, ease: 'inOut', body: [0, 0, 0], neck: [-4, 0, 0], head: [0, 0, 0], jaw: [0], z: [0], wing: [...a.WING_REST], tail: [0, 0, 0], legD: [0, 0, 0], legE: [0, 0, 0] },
     ]);
     clips.Attack.userData.impact = imp;
+    // arma no bico: vira a cabeça para o lado da lâmina e corta em arco, para a frente e para o outro lado
+    if (ctx.weapons.boca) {
+      const hit = 0.42 * f, still = [...a.WING_REST], step = leg(0, 0, 0, 8);
+      clips.Attack = once('Attack', dur + 0.1 * f, [
+        { t: 0.26 * f, ease: 'inOut', body: [-6, -8, 0], neck: [-14, -24, 0], head: [6, -36, 8], wing: open, tail: [12, 4, 0], z: [-1.2] },
+        { t: 0.33 * f, ease: 'linear', body: [-7, -9, 0], neck: [-15, -26, 0], head: [6, -38, 9], z: [-1.4] },
+        { t: hit, ease: 'in', body: [8, 7, 0], neck: [10, 20, 0], head: [-6, 32, -4], z: [2.5], legD: step, legE: step, wing: open, tail: [-4, -4, 0] },
+        { t: hit + 0.07 * f, ease: 'linear', body: [8, 8, 0], neck: [10, 22, 0], head: [-6, 35, -4], z: [2.6] },
+        { t: hit + 0.19 * f, ease: 'out', body: [6, 10, 0], neck: [6, 32, 0], head: [-4, 48, -6], z: [2.2] },
+        { t: hit + 0.42 * f, ease: 'inOut', body: [0, 0, 0], neck: [-2, 4, 0], head: [0, 5, 0], z: [0], wing: still, tail: [0, 0, 0], legD: [0, 0, 0], legE: [0, 0, 0] },
+      ]);
+      clips.Attack.userData.impact = hit;
+    }
   }
 
   // ---- ClawAttack: golpe de garras com as asas abertas ----
   {
     const f = [0.95, 1.1, 1.25, 1.45][k], dur = 1.2 * f, imp = 0.52 * f;
     const spread = wingPose([0, 6, 30], [0, 4, 20], [0, 3, 14]), high = wingPose([0, 8, 66], [0, 6, 50], [0, 4, 36]), low = wingPose([0, 6, -12], [0, 4, -6], [0, 3, -4]);
-    const pull = leg(34, 74, -14, -18), thrust = leg(-62, 26, 50, -28);
+    const pull = talons ? (ctx.m.shank < 5 ? leg(-8, 6, 24, -18) : leg(6, 34, 14, -18)) : leg(34, 74, -14, -18);
+    const thrust = talons ? leg(-62, 26, 6, -28) : leg(-62, 26, 50, -28), near = leg(-30, 52, talons ? 0 : 20, -24), after = leg(-48, 22, talons ? 4 : 36, -20);   // armada: o pé fica na horizontal e a ponta vai à frente
     clips.ClawAttack = once('ClawAttack', dur, [
       { t: 0.3 * f, ease: 'inOut', body: [-18, 0, 0], neck: [-10, 0, 0], head: [8, 0, 0], wing: high, legD: pull, legE: pull, y: [4], air: [1], tail: [-14, 0, 0], jaw: [10] },
-      { t: imp - 0.05 * f, ease: 'in', body: [-24, 0, 0], neck: [6, 0, 0], head: [6, 0, 0], wing: spread, legD: leg(-30, 52, 20, -24), legE: leg(-30, 52, 20, -24), y: [5], air: [1], tail: [-8, 0, 0] },
+      { t: imp - 0.05 * f, ease: 'in', body: [-24, 0, 0], neck: [6, 0, 0], head: [6, 0, 0], wing: spread, legD: near, legE: near, y: [5], air: [1], tail: [-8, 0, 0] },
       { t: imp, ease: 'out', body: [-30, 0, 0], neck: [12, 0, 0], head: [10, 0, 0], wing: low, legD: thrust, legE: thrust, y: [5], air: [1], jaw: [24], tail: [-18, 0, 0] },
-      { t: imp + 0.15 * f, ease: 'inOut', body: [-20, 0, 0], wing: spread, legD: leg(-48, 22, 36, -20), legE: leg(-48, 22, 36, -20), y: [4.5], air: [1], jaw: [6] },
+      { t: imp + 0.15 * f, ease: 'inOut', body: [-20, 0, 0], wing: spread, legD: after, legE: after, y: [4.5], air: [1], jaw: [6] },
       { t: imp + 0.4 * f, ease: 'inOut', body: [-6, 0, 0], wing: low, legD: leg(-8, 6, 0, -6), legE: leg(-8, 6, 0, -6), y: [1.5], air: [1], neck: [0, 0, 0], head: [0, 0, 0], jaw: [0], tail: [0, 0, 0] },
     ]);
     clips.ClawAttack.userData.impact = imp;
@@ -631,15 +651,17 @@ function makeClips(ctx, a) {
   // ---- Death: cai de lado, as pernas encolhem e as asas ficam soltas ----
   {
     const flare = wingPose([0, 10, 44], [0, 8, 30], [0, 6, 20]), slack = [...WING_REST]; slack[2] += 12; slack[8] += 6;
-    const curled = leg(-54, 46, -10, 0);
-    clips.Death = once('Death', 1.8, [
+    const curled = talons ? leg(-22, 24, 6, 0) : leg(-54, 46, -10, 0);
+    // com arma no bico, cai para o lado contrário ao da lâmina
+    const side = (keys) => (ctx.weapons.boca ? keys.map((q) => ({ ...q, ...Object.fromEntries(['body', 'neck', 'head'].filter((n) => q[n]).map((n) => [n, [q[n][0], -q[n][1], -q[n][2]]])) })) : keys);
+    clips.Death = once('Death', 1.8, side([
       { t: 0.12, ease: 'out', body: [-10, 0, 0], neck: [-14, 0, 0], head: [-6, 0, 0], jaw: [30], wing: flare, tail: [16, 0, 0], y: [1.2], air: [1] },
       { t: 0.5, ease: 'in', body: [-4, 8, 52], neck: [-14, 0, 22], head: [0, 0, 16], jaw: [14], wing: flare, legD: curled, legE: curled, y: [3], air: [1], z: [-1.5] },
       { t: 0.68, ease: 'in', body: [0, 12, 92], neck: [-6, 0, 32], head: [0, 6, 20], jaw: [20], wing: slack, y: [0], air: [0], z: [-3] },
       { t: 0.82, ease: 'out', body: [0, 12, 88], neck: [-4, 0, 30], head: [0, 6, 18], jaw: [30], y: [1.4], air: [0] },
       { t: 1.0, ease: 'in', body: [0, 12, 91], neck: [-4, 0, 34], head: [0, 8, 22], jaw: [22], y: [0], air: [0], wing: slack },
       { t: 1.35, ease: 'inOut', body: [0, 12, 91], jaw: [14], tail: [4, 10, 0] },
-    ], { hold: true });
+    ]), { hold: true });
   }
 
   return clips;

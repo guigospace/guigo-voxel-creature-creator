@@ -15,6 +15,7 @@
 import * as THREE from 'three';
 import { mix, darken, hash } from 'guigo-voxel-engine';
 import { chainPose, EASINGS } from 'guigo-voxel-rig';
+import { aimBone, withWeapons } from '../weapons.js';
 
 const VOXEL = 0.025;
 /** Desencontro (voxels) entre segmentos vizinhos de uma cadeia: invisível, mas tira as laterais do mesmo plano. */
@@ -140,7 +141,7 @@ export const QUADRUPED = {
 
   sockets: ({ m }) => [
     { name: 'boca', type: 'mouth', bone: 'Cabeca', position: [0, -1, 3 + m.ml] },
-    { name: 'costas', type: 'back', bone: 'Corpo', position: [0, m.height, 0] },
+    { name: 'costas', type: 'back', bone: 'Corpo', position: [0, m.height, -2], rotation: [90, 0, 0] },
     { name: 'cauda', type: 'tail', bone: 'Cauda:last', position: [0, 0, -3] },
   ],
   collision: {
@@ -149,8 +150,9 @@ export const QUADRUPED = {
       patasFrente: ['PataDF', 'PataEF'], patasTras: ['PataDT', 'PataET'],
     },
     pairs: [['cabeca', 'corpo'], ['cabeca', 'patasFrente'], ['cauda', 'patasTras'], ['patasFrente', 'patasTras'], ['cauda', 'cabeca']],
+    weapons: ['cabeca', 'corpo'],
   },
-  clips: [{ name: 'base', create: baseClips }],
+  clips: [{ name: 'base', create: withWeapons(baseClips) }],
 };
 
 // ======================================================================================
@@ -338,7 +340,8 @@ function drawShank(v, { m, cfg, colors }) {
 /** Mede o ponto mais baixo (m) da malha em qualquer pose, sem alterar o que está montado. */
 function makeGrounder(root, rootName) {
   const bones = [], meshes = [];
-  root.traverse((o) => { if (o === root) return; (o.isMesh ? meshes : bones).push(o); });
+  const visit = (o) => { for (const c of o.children) if (!c.name.startsWith('Encaixe_')) { (c.isMesh ? meshes : bones).push(c); visit(c); } };   // as armas não apoiam ninguém
+  visit(root);
   const rest = bones.map((b) => ({ b, q: b.quaternion.clone(), p: b.position.clone() }));
   const hub = bones.find((b) => b.name === rootName), hubRest = hub.position.clone();
   const positions = meshes.map((mesh) => mesh.geometry.getAttribute('position').array);
@@ -412,7 +415,8 @@ function legKinematics(m) {
 }
 
 /** @param {import('guigo-voxel-rig').RigClipContext} ctx */
-function baseClips({ root, clip, chains, m, has }) {
+function baseClips({ root, clip, chains, m, has, weapons }) {
+  const held = !!weapons.cauda, flag = held && m.tailStyle === 'horse' ? 75 / Math.max(1, m.tail - 1) : 0;   // cauda de crina armada: erguida, para a arma não bater nas pernas
   const turn = 2 * Math.PI;
   const hasEars = has('OrelhaD'), earsD = ['OrelhaD', 'OrelhaE'];
   const ground = makeGrounder(root, 'Corpo');
@@ -432,7 +436,7 @@ function baseClips({ root, clip, chains, m, has }) {
   const legs = (fn) => Object.fromEntries(legIds.flatMap((id) => { const [a, k] = fn(id); return [['Pata' + id, [a, 0, 0]], ['Canela' + id, [k, 0, 0]]]; }));
   const neck = (total) => chainPose(chains.Pescoco, () => [total / m.neck, 0, 0]);
   const ears = (r) => (hasEars ? Object.fromEntries(earsD.map((n, i) => [n, r(i ? 1 : -1)])) : {});
-  const tail = (fn) => chainPose(chains.Cauda, fn);
+  const tail = (fn) => chainPose(chains.Cauda, held ? (t, i, n) => { const r = fn(t, i, n); return [r[0] * (r[0] < 0 ? 0.08 : 1) + (i ? flag : 0), r[1], r[2]]; } : fn);   // armada, quase não baixa
   const sw = { thin: 1, bushy: 0.8, stub: 0.4, horse: 0.9 };
 
   // ---- Idle: respira, olha em volta, mexe a orelha e a cauda (3 s)
@@ -531,6 +535,23 @@ function baseClips({ root, clip, chains, m, has }) {
   ];
   const Attack = build('Attack', 0.95, attackKeys, false);
   Attack.userData.impact = 0.5;
+  // ---- Attack com arma na boca: vira a cabeça para o lado da lâmina, avança e corta em arco para a frente e para a
+  // esquerda; a lâmina para um instante no contato (0,49 a 0,56 s) e segue até o fim do arco (1,1 s)
+  const Slash = () => {
+    const turnNeck = (pitch, yaw) => chainPose(chains.Pescoco, () => [pitch / m.neck, yaw / m.neck, 0]);
+    const at = (t, ease, { z, crouch, body, neckTo, head, ear = -30, tailUp = 0, hindDrop = 0 }) => ({ t, ease, z: z * VOXEL, p: { Corpo: body, ...turnNeck(...neckTo), Cabeca: aimBone(root, { Corpo: body, ...turnNeck(...neckTo) }, 'Cabeca', head), ...ears(() => [ear, 0, 0]), ...tail((k) => [tailUp, -0.5 * body[1] - 0.12 * neckTo[1] * (1 + k), 0]), ...planted(z, crouch, body[0], hindDrop) } });
+    const c = build('Attack', 1.1, [
+      { t: 0, p: {} },
+      at(0.3, 'inOut', { z: -1.6, crouch: 2.5, body: [-4, -5, 0], neckTo: [-8, -26], head: [-4, -50, -12], tailUp: 6, hindDrop: 1.5 }),
+      at(0.38, 'linear', { z: -1.8, crouch: 2.7, body: [-4, -5.5, 0], neckTo: [-9, -28], head: [-4, -54, -13], tailUp: 7, hindDrop: 1.5 }),
+      at(0.49, 'in', { z: 3.2, crouch: 1.6, body: [6, 5, 0], neckTo: [12, 24], head: [6, 52, 3], tailUp: -8 }),
+      at(0.56, 'linear', { z: 3.4, crouch: 1.7, body: [6, 5.5, 0], neckTo: [12, 27], head: [6, 56, 4], tailUp: -8 }),
+      at(0.68, 'out', { z: 3, crouch: 1.6, body: [5, 7, 0], neckTo: [10, 40], head: [4, 86, 8], tailUp: -6 }),
+      { t: 1.1, ease: 'inOut', p: {} },
+    ], false);
+    c.userData.impact = 0.49;
+    return c;
+  };
 
   // ---- Hit: recua e se encolhe, depois volta (0,5 s)
   const Hit = build('Hit', 0.5, [
@@ -594,5 +615,5 @@ function baseClips({ root, clip, chains, m, has }) {
   ], false);
 
 
-  return { Idle, Walk, Run, Attack, Hit, Death, Jump, Sit };
+  return { Idle, Walk, Run, Attack: weapons.boca ? Slash() : Attack, Hit, Death, Jump, Sit };
 }

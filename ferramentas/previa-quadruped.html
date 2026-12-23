@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Prévia do quadrúpede</title>
+<!-- Aberta por ferramentas/previa-quadruped.mjs. Parâmetros: modo (presets | folha), preset ou cfg (JSON), clipe, quadros, colunas, giro. -->
+<script type="importmap">
+{ "imports": {
+  "three": "/node_modules/three/build/three.module.js",
+  "three/addons/": "/node_modules/three/examples/jsm/",
+  "guigo-voxel-engine": "/node_modules/guigo-voxel-engine/src/index.js",
+  "guigo-voxel-rig": "/node_modules/guigo-voxel-rig/src/index.js"
+} }
+</script>
+<style>
+  body { margin: 0; background: #2b2e38; color: #e6e1d6; font: 15px system-ui, sans-serif; }
+  canvas { display: block; }
+  span { position: absolute; padding: 5px 8px; font-size: 14px; }
+</style>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { createCreature } from '/src/index.js';
+import { QUADRUPED_PRESETS } from '/src/types/quadruped.js';
+
+const q = new URLSearchParams(location.search);
+const W = innerWidth, H = innerHeight, modo = q.get('modo') || 'presets';
+const cena = new THREE.Scene(); cena.background = new THREE.Color('#2b2e38'); cena.fog = new THREE.Fog('#2b2e38', 3, 5);
+cena.add(new THREE.HemisphereLight('#dfe8ff', '#6b6257', 1.6));
+const sol = new THREE.DirectionalLight('#fff4e0', 2.6); sol.position.set(-1.6, 3, 2.4); sol.castShadow = true;
+sol.shadow.mapSize.set(2048, 2048); Object.assign(sol.shadow.camera, { left: -2.5, right: 2.5, top: 2.5, bottom: -2.5 }); sol.shadow.normalBias = 0.01;
+cena.add(sol);
+const chao = new THREE.Mesh(new THREE.PlaneGeometry(6, 6), new THREE.MeshStandardMaterial({ color: '#4a4f5c', roughness: 1 }));
+chao.rotation.x = -Math.PI / 2; chao.receiveShadow = true; cena.add(chao);
+const regua = new THREE.GridHelper(8, 64, '#7a8196', '#5d6579'); regua.position.y = 0.001; cena.add(regua);
+const render = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+render.setSize(W, H); render.shadowMap.enabled = true; render.setScissorTest(true); document.body.append(render.domElement);
+
+function rotulo(x, y, texto) { const s = document.createElement('span'); s.textContent = texto; s.style.left = x + 'px'; s.style.top = y + 'px'; document.body.append(s); }
+/** Desenha a cena num retângulo; a câmera olha para `centro` a `dist`, girada `giro` graus (0 = de frente). */
+function vista(x, y, w, h, centro, dist, giro, alto = 0.2) {
+  const cam = new THREE.PerspectiveCamera(24, w / h, 0.1, 50), a = giro * Math.PI / 180;
+  cam.position.set(centro.x + Math.sin(a) * dist, centro.y + dist * alto, centro.z + Math.cos(a) * dist); cam.lookAt(centro);
+  render.setViewport(x, H - y - h, w, h); render.setScissor(x, H - y - h, w, h); render.render(cena, cam);
+}
+const enquadra = (caixa, w, h) => {
+  const centro = caixa.getCenter(new THREE.Vector3()), raio = caixa.getSize(new THREE.Vector3()).length() / 2;
+  return { centro, dist: raio * 1.0 * 0.8 / Math.sin(12 * Math.PI / 180) / Math.min(1, w / h) };
+};
+
+if (modo === 'par') {   // duas predefinições lado a lado (a e b), de frente, de 3/4 e de lado, na mesma escala
+  const nomes = [q.get('a') || 'cat', q.get('b') || 'wolf'], cs = nomes.map((n) => createCreature('quadruped', QUADRUPED_PRESETS[n]));
+  const uniao = new THREE.Box3(); cs.forEach((c) => { cena.add(c.group); c.group.position.x = 0; uniao.union(new THREE.Box3().setFromObject(c.group)); cena.remove(c.group); });
+  const w = Math.floor(W / 3), h = Math.floor(H / 2), f = enquadra(uniao, w, h);
+  cs.forEach((c, k) => {
+    cena.add(c.group);
+    [[0, 'frente'], [38, '3/4'], [90, 'lado']].forEach(([g, nome], i) => vista(i * w, k * h, w - 2, h - 2, f.centro, f.dist * 0.9, g));
+    rotulo(0, k * h, QUADRUPED_PRESETS[nomes[k]].name);
+    cena.remove(c.group);
+  });
+} else if (modo === 'presets') {
+  const nomes = Object.keys(QUADRUPED_PRESETS), cols = nomes.length, w = Math.floor(W / cols), h = Math.floor(H / 2);
+  nomes.forEach((nome, i) => {
+    const c = createCreature('quadruped', QUADRUPED_PRESETS[nome]); cena.add(c.group);
+    const f = enquadra(new THREE.Box3().setFromObject(c.group), w, h);
+    f.dist *= 1.0; f.centro.y += 0.0;
+    vista(i * w, 0, w - 2, h - 2, f.centro, f.dist, 0);
+    vista(i * w, h, w - 2, h - 2, f.centro, f.dist, 38);
+    rotulo(i * w, 0, QUADRUPED_PRESETS[nome].name + ' · ' + (c.heightMeters * 100).toFixed(0) + ' cm');
+    cena.remove(c.group); c.dispose();
+  });
+} else {
+  const cfg = q.get('cfg') ? JSON.parse(q.get('cfg')) : QUADRUPED_PRESETS[q.get('preset') || 'dog'];
+  const c = createCreature('quadruped', cfg); cena.add(c.group);
+  const nome = q.get('clipe') || 'Walk', clip = c.clips[nome], n = Number(q.get('quadros') || 8), cols = Number(q.get('colunas') || n);
+  const rows = Math.ceil(n / cols), w = Math.floor(W / cols), h = Math.floor(H / rows), giro = Number(q.get('giro') || 55);
+  const mixer = new THREE.AnimationMixer(c.group), acao = mixer.clipAction(clip);
+  acao.play();
+  // enquadramento fixo: a união das caixas de todos os quadros
+  const uniao = new THREE.Box3();
+  for (let i = 0; i < 24; i++) { mixer.setTime(Math.min(i / 23 * clip.duration, clip.duration - 1e-3)); c.group.updateMatrixWorld(true); uniao.union(new THREE.Box3().setFromObject(c.group)); }
+  const f = enquadra(uniao, w, h);
+  for (let i = 0; i < n; i++) {
+    const t = (clip.userData.loop === false ? i / (n - 1) : i / n) * clip.duration;
+    mixer.setTime(Math.min(t, clip.duration - 1e-3));
+    vista((i % cols) * w, Math.floor(i / cols) * h, w - 2, h - 2, f.centro, f.dist, giro);
+    if (q.get('rotulos') !== '0') rotulo((i % cols) * w, Math.floor(i / cols) * h, `${nome} ${t.toFixed(2)} s`);
+  }
+}
+document.title = 'pronto';
+</script>
+</body>
+</html>

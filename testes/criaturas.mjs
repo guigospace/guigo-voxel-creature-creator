@@ -93,11 +93,11 @@ console.log('troca, cache e LOD');
   assert.equal(c.lod.count, 3);
   // o nível 1 pode ter mais triângulos que o completo (as cores médias juntam menos faces): o ganho dele são os desenhos
   assert.ok(c.lod.triangles[2] < c.lod.triangles[0], String(c.lod.triangles));
-  assert.deepEqual(c.lod.drawCalls, [1 + 3 + 1 + 6 + 8, 1, 1]);
+  assert.deepEqual(c.lod.drawCalls, [1 + 3 + 1 + 3 + 6 + 8, 1, 1]);   // corpo, pescoço, cabeça, mandíbula e 2 orelhas, cauda, patas
   assert.equal(c.lod.update(new THREE.Vector3(0, 0, 20)), 1);
   c.setPart('tail', { tail: 2 });
   assert.equal(c.lod.level, 1);
-  assert.equal(c.group.getObjectByName('LOD1').skeleton.bones.length, 1 + 3 + 1 + 2 + 8);
+  assert.equal(c.group.getObjectByName('LOD1').skeleton.bones.length, 1 + 3 + 1 + 3 + 2 + 8);
   c.dispose();
   assert.equal(cache.stats().geometries.references, 0);
   ok('createCreatureLOD: níveis, troca por distância, refeito em setPart, liberado');
@@ -116,13 +116,13 @@ console.log('GLB');
     assert.ok(l && l.parent.name === b.parent.name, b.name);
     assert.ok(l.position.distanceTo(b.position) < 1e-6 && l.quaternion.angleTo(b.quaternion) < 1e-3, b.name);
   }
-  assert.deepEqual(g.animations.map((a) => a.name), ['Idle', 'Walk']);
+  assert.deepEqual(g.animations.map((a) => a.name), Object.keys(c.clips));
   assert.equal(g.animations[1].tracks.length, c.clips.Walk.tracks.length);
   // o clipe reaberto move os ossos reabertos como o original
   const pose = (raiz, clip) => { const mx = new THREE.AnimationMixer(raiz); mx.clipAction(clip).play(); mx.setTime(0.37); raiz.updateMatrixWorld(true); return raiz.getObjectByName('CanelaDF').getWorldPosition(new THREE.Vector3()); };
   assert.ok(pose(g.scene, g.animations[1]).distanceTo(pose(c.group, c.clips.Walk)) < 1e-4);
   const lidos = await loadClipsFromGLB(glb, { character: c });
-  assert.deepEqual(Object.keys(lidos), ['Idle', 'Walk']);
+  assert.deepEqual(Object.keys(lidos), Object.keys(c.clips));
   ok('GLB: exporta e reabre com ossos, hierarquia e clipes');
 }
 

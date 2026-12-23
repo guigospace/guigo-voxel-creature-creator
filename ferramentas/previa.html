@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Prévia de criatura</title>
+<!-- Aberta por ferramentas/previa.mjs (servidor local). Parâmetros: tipo, cfg (JSON), clipes, quadros. -->
+<script type="importmap">
+{ "imports": {
+  "three": "/node_modules/three/build/three.module.js",
+  "three/addons/": "/node_modules/three/examples/jsm/",
+  "guigo-voxel-engine": "/node_modules/guigo-voxel-engine/src/index.js",
+  "guigo-voxel-rig": "/node_modules/guigo-voxel-rig/src/index.js"
+} }
+</script>
+<style>
+  body { margin: 0; background: #1d1f26; color: #e6e1d6; font: 15px system-ui, sans-serif; }
+  canvas { display: block; }
+  span { position: absolute; padding: 6px 9px; }
+</style>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { createCreature } from '/src/index.js';
+
+const q = new URLSearchParams(location.search);
+const W = innerWidth, H = innerHeight, quadros = Number(q.get('quadros') || 6);
+const clipes = (q.get('clipes') || 'Idle,Walk').split(',');
+const c = createCreature(q.get('tipo') || 'quadruped', JSON.parse(q.get('cfg') || '{}'));
+
+const cena = new THREE.Scene(); cena.background = new THREE.Color('#2b2e38');
+cena.add(new THREE.HemisphereLight('#dfe8ff', '#6b6257', 1.6));
+const sol = new THREE.DirectionalLight('#fff4e0', 2.6); sol.position.set(-1.6, 3, 2.4); sol.castShadow = true;
+sol.shadow.mapSize.set(2048, 2048); Object.assign(sol.shadow.camera, { left: -2, right: 2, top: 2, bottom: -2 }); sol.shadow.normalBias = 0.01;
+cena.add(sol);
+const chao = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshStandardMaterial({ color: '#4a4f5c', roughness: 1 }));
+chao.rotation.x = -Math.PI / 2; chao.receiveShadow = true; cena.add(chao);
+const regua = new THREE.GridHelper(4, 16, '#6f7688', '#596072'); regua.position.y = 0.001; cena.add(regua);
+cena.add(c.group);
+
+const render = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+render.setSize(W, H); render.shadowMap.enabled = true; render.setScissorTest(true); document.body.append(render.domElement);
+const caixa = new THREE.Box3().setFromObject(c.group), centro = caixa.getCenter(new THREE.Vector3());
+const raio = caixa.getSize(new THREE.Vector3()).length() / 2;
+
+/** Desenha a criatura (pose atual) num retângulo da página, vista do ângulo dado (graus; 0 = frente). */
+function vista(x, y, w, h, giro, texto) {
+  const cam = new THREE.PerspectiveCamera(24, w / h, 0.1, 50), a = giro * Math.PI / 180;
+  const d = raio * 1.02 / Math.sin(12 * Math.PI / 180) / Math.min(1, w / h);
+  cam.position.set(centro.x + Math.sin(a) * d * 0.97, centro.y + d * 0.2, centro.z + Math.cos(a) * d * 0.97); cam.lookAt(centro);
+  render.setViewport(x, H - y - h, w, h); render.setScissor(x, H - y - h, w, h); render.render(cena, cam);
+  const s = document.createElement('span'); s.textContent = texto; s.style.left = x + 'px'; s.style.top = y + 'px'; document.body.append(s);
+}
+const M = 4, topo = Math.round(H * 0.46), linha = Math.floor((H - topo) / clipes.length);
+[[0, 'frente'], [90, 'lado'], [38, '3/4']].forEach(([g, n], i) => { const w = Math.floor(W / 3); vista(i * w, 0, w - M, topo - M, g, n); });
+clipes.forEach((nome, j) => {
+  const clip = c.clips[nome], mixer = new THREE.AnimationMixer(c.group), w = Math.floor(W / quadros);
+  mixer.clipAction(clip).play();
+  for (let i = 0; i < quadros; i++) {
+    const t = i / quadros * clip.duration; mixer.setTime(t);
+    vista(i * w, topo + j * linha, w - M, linha - M, 68, `${nome} ${t.toFixed(2)} s`);
+  }
+  mixer.stopAllAction();
+});
+document.title = 'pronto';
+</script>
+</body>
+</html>

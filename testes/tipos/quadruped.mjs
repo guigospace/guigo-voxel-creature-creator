@@ -45,6 +45,11 @@ console.log('montagem');
       c.dispose();
     }
   }
+  for (const muzzle of ['flat', 'short', 'long']) for (const [earShape] of rig.fields.earShape.options) for (const mane of ['none', 'ruff']) {
+    const c = createCreature('quadruped', { muzzle, earShape, mane, horns: 'horns' });
+    assert.deepEqual(findCoplanarFaces(c), [], `${muzzle} × ${earShape} × ${mane}: faces coplanares`);
+    c.dispose();
+  }
   ok('todas as opções de cada campo montam, apoiadas no chão e sem faces coplanares');
 
   for (const [nome, cfg] of Object.entries(todos)) {
@@ -140,7 +145,26 @@ console.log('animações: conteúdo');
   const mand = c.group.getObjectByName('Mandibula'), ang = (t) => { const m2 = new THREE.AnimationMixer(c.group); m2.clipAction(c.clips.Attack).play(); m2.setTime(t); return mand.quaternion.angleTo(new THREE.Quaternion()) * 180 / Math.PI; };
   const t0 = c.clips.Attack.userData.impact;
   assert.ok(ang(t0 - 0.08) > 25 && ang(t0) < 3, `mandíbula: ${ang(t0 - 0.08)} → ${ang(t0)}`);
-  ok('durações, Death de lado e mordida que fecha no impacto');
+  // cavalo e veado (cascos, pernas longas) deitam com as pernas dobradas sob o corpo; o cachorro senta
+  const pata = (cr, t) => { const m2 = new THREE.AnimationMixer(cr.group); m2.clipAction(cr.clips.Sit).play(); m2.setTime(t); const q = cr.group.getObjectByName('PataDF').quaternion; return new THREE.Euler().setFromQuaternion(q).x * 180 / Math.PI; };
+  const cavalo = createCreature('quadruped', QUADRUPED_PRESETS.horse), veado = createCreature('quadruped', QUADRUPED_PRESETS.deer);
+  for (const cr of [cavalo, veado]) {
+    assert.equal(cr.clips.Sit.duration, 1.7);
+    assert.ok(pata(cr, cr.clips.Sit.duration - 1e-3) < -60, 'Sit deitado: pata da frente dobrada');
+    assert.ok(Math.abs(lowestPoint(cr)) < 1e-6);
+  }
+  assert.equal(c.clips.Sit.duration, 1.3);
+  assert.ok(pata(c, 1.29) > 0, 'Sit sentado: pata da frente esticada');
+  cavalo.dispose(); veado.dispose();
+  // o galope tem as quatro patas bem distintas: as da frente se afastam das de trás em ao menos 20° entre a fase esticada e a recolhida
+  {
+    const mx2 = new THREE.AnimationMixer(c.group); mx2.clipAction(c.clips.Run).play();
+    const hip = (t, n) => { mx2.setTime(t); return new THREE.Euler().setFromQuaternion(c.group.getObjectByName(n).quaternion).x * 180 / Math.PI; };
+    const dif = [0, 0.1, 0.2, 0.3, 0.4, 0.5].map((t) => hip(t, 'PataDF') - hip(t, 'PataDT'));
+    assert.ok(Math.max(...dif) - Math.min(...dif) > 20, 'galope: ' + dif.map((v) => v.toFixed(0)));
+    mx2.stopAllAction();
+  }
+  ok('durações, Death de lado, mordida no impacto, Sit deitado (cavalo e veado) e galope com fases distintas');
   c.dispose();
 }
 

@@ -34,22 +34,23 @@ const LEGS = [
   { id: 'EF', side: 1, end: 1, phase: 0.25 },
 ];
 
-const MUZZLE = { short: 2, medium: 4, long: 6 };
+const MUZZLE = { flat: 1, short: 2, medium: 4, long: 6 };
 
 /** Medidas em voxels. */
 function measure(cfg) {
   const slender = cfg.limbs === 'slender';
   const upper = Math.ceil(cfg.legs / 2);
   const ml = MUZZLE[cfg.muzzle];
-  const nw = cfg.mane === 'ruff' ? 7 : cfg.build === 'slim' ? 3 : 5;   // largura (e altura) do pescoço
+  const nw = cfg.mane === 'ruff' || cfg.build === 'heavy' ? 7 : cfg.build === 'slim' ? 3 : 5;   // largura (e altura) do pescoço
+  const nwLast = cfg.mane !== 'ruff' && cfg.build === 'heavy' ? 5 : nw;                              // o pescoço pesado afina na cabeça
   const neckTilt = cfg.neck >= 4 ? 58 : cfg.neck === 3 ? 54 : 50;
   return {
     width: { slim: 8, medium: 10, heavy: 12 }[cfg.build], height: { slim: 7, medium: 8, heavy: 10 }[cfg.build], half: cfg.body / 2,
     leg: cfg.legs, upper, lower: cfg.legs - upper,   // da barriga ao joelho e do joelho ao chão
     slender, neck: cfg.neck, tailStyle: cfg.tailStyle, tail: cfg.tailStyle === 'stub' && cfg.tail > 0 ? Math.min(cfg.tail, 2) : cfg.tail,
-    ml, hw: ml >= 6 && cfg.build !== 'heavy' ? 3 : 4, nw, neckTilt, headDown: ml >= 6 && cfg.neck >= 3 ? 28 : 0,
+    ml, hw: ml >= 6 && !(cfg.build === 'heavy' && cfg.mane === 'ruff') ? 3 : 4, nwLast, lieDown: cfg.paws === 'hooves' || cfg.legs >= 16, nw, neckTilt, headDown: ml >= 6 && cfg.neck >= 3 ? 28 : 0,
     earShape: cfg.ears ? cfg.earShape : 'none',
-    earH: cfg.earShape === 'long' ? 8 : 5,
+    earH: cfg.earShape === 'long' ? 8 : ml <= 1 ? 4 : 5,
   };
 }
 
@@ -67,7 +68,7 @@ function furOf({ cfg, colors }, salt) {
 }
 
 const earsOn = ({ m }) => m.earShape !== 'none';
-const earWidth = (m) => (m.hw === 4 ? 3 : 2);
+const earWidth = (m) => (m.hw === 4 && m.ml > 1 ? 3 : 2);
 
 /** @type {import('guigo-voxel-rig').RigDefinition} */
 export const QUADRUPED = {
@@ -84,7 +85,7 @@ export const QUADRUPED = {
     coat: { type: 'option', label: 'Pelagem', group: 'body', default: 'plain', options: [['plain', 'Lisa'], ['spots', 'Manchas'], ['patches', 'Placas'], ['stripes', 'Listras']] },
     coatColor: { type: 'color', label: 'Cor das marcas', group: 'body', default: '5A3A2A', palette: 'fur' },
     neck: { type: 'number', label: 'Segmentos do pescoço', group: 'head', default: 2, min: 2, max: 6 },
-    muzzle: { type: 'option', label: 'Focinho', group: 'head', default: 'medium', options: [['short', 'Curto'], ['medium', 'Médio'], ['long', 'Longo']] },
+    muzzle: { type: 'option', label: 'Focinho', group: 'head', default: 'medium', options: [['flat', 'Plano'], ['short', 'Curto'], ['medium', 'Médio'], ['long', 'Longo']] },
     ears: { type: 'boolean', label: 'Orelhas', group: 'head', default: true },
     earShape: { type: 'option', label: 'Forma das orelhas', group: 'head', default: 'pointed', options: [['pointed', 'Pontudas'], ['droopy', 'Caídas'], ['round', 'Redondas'], ['long', 'Longas'], ['none', 'Nenhuma']] },
     mane: { type: 'option', label: 'Juba', group: 'head', default: 'none', options: [['none', 'Nenhuma'], ['mane', 'Crina'], ['ruff', 'Gola']] },
@@ -164,8 +165,8 @@ export const QUADRUPED_PRESETS = {
   dog: { name: 'Cachorro', build: 'medium', body: 22, legs: 10, neck: 2, muzzle: 'medium', earShape: 'droopy', tail: 4, tailStyle: 'thin', fur: 'B07A44', belly: 'EFE2C6', eyes: '2B1E1A' },
   wolf: { name: 'Lobo', build: 'heavy', body: 26, legs: 14, neck: 2, muzzle: 'long', earShape: 'pointed', mane: 'ruff', maneColor: 'B4B8BE', tail: 6, tailStyle: 'bushy', fur: '7A7F86', belly: 'D9D6CC', eyes: 'B58A2A' },
   fox: { name: 'Raposa', build: 'slim', body: 20, legs: 10, neck: 2, muzzle: 'long', earShape: 'pointed', tail: 6, tailStyle: 'bushy', socks: 'dark', fur: 'D2792B', belly: 'F3EBDD', eyes: '2B1E1A' },
-  cat: { name: 'Gato', build: 'slim', body: 16, legs: 7, neck: 2, muzzle: 'short', earShape: 'pointed', tail: 8, tailStyle: 'thin', tailTip: false, coat: 'stripes', coatColor: '5E6168', fur: '8C9096', belly: 'EFE9DC', eyes: '4E8F4F' },
-  horse: { name: 'Cavalo', build: 'medium', body: 30, legs: 20, limbs: 'slender', paws: 'hooves', neck: 4, muzzle: 'long', earShape: 'pointed', mane: 'mane', maneColor: '2B2B33', tail: 5, tailStyle: 'horse', fur: 'A5683A', belly: 'B77B4A', eyes: '2B1E1A' },
+  cat: { name: 'Gato', build: 'slim', body: 18, legs: 6, neck: 2, muzzle: 'flat', earShape: 'pointed', tail: 9, tailStyle: 'thin', tailTip: false, coat: 'stripes', coatColor: 'A5662B', fur: 'DCA866', belly: 'F6EEDF', eyes: '4E8F4F' },
+  horse: { name: 'Cavalo', build: 'heavy', body: 32, legs: 22, limbs: 'slender', paws: 'hooves', neck: 4, muzzle: 'long', earShape: 'pointed', mane: 'mane', maneColor: 'E2D2A8', tail: 7, tailStyle: 'horse', fur: 'A5683A', belly: 'B77B4A', eyes: '2B1E1A' },
   deer: { name: 'Veado', build: 'slim', body: 24, legs: 20, limbs: 'slender', paws: 'hooves', neck: 3, muzzle: 'medium', earShape: 'long', horns: 'antlers', hornColor: 'D9CBA3', tail: 2, tailStyle: 'stub', fur: 'B27B45', belly: 'F0E4CB', eyes: '2B1E1A' },
 };
 
@@ -189,7 +190,7 @@ function drawBody(v, ctx) {
 
 function drawNeck(v, ctx) {
   const { i, m, colors, cfg } = ctx, fur = furOf(ctx, 2 + i);
-  const lo = -Math.floor(m.nw / 2), hi = m.nw + lo, tall = m.nw;
+  const nw = ctx.last ? m.nwLast : m.nw, lo = -Math.floor(nw / 2), hi = nw + lo, tall = nw;
   const z0 = i ? 0 : -1, top = (tall - 1) / 2;
   const ruff = cfg.mane === 'ruff';
   v.box(lo, top - tall, z0, hi, top, 3, (x, y, z) => {
@@ -197,8 +198,8 @@ function drawNeck(v, ctx) {
     return ruff ? colors.maneColor : typeof fur === 'function' ? fur(x, y, z) : fur;
   });
   if (cfg.mane === 'mane') {   // crina sobre o pescoço
-    const a = Math.max(lo + 1, -1), b = Math.min(hi - 1, a + (m.nw === 3 ? 1 : 3));
-    v.box(a, top, z0, b, top + 2, 3, colors.maneColor);
+    const a = Math.max(lo + 1, -1), b = Math.min(hi - 1, a + (nw === 3 ? 1 : 3));
+    v.box(a, top, z0, b, top + (nw >= 5 ? 3 : 2), 3, colors.maneColor);
   }
 }
 
@@ -206,12 +207,13 @@ function drawHead(v, ctx) {
   const { cfg, colors, m } = ctx, fur = furOf(ctx, 9), hw = m.hw, ml = m.ml;
   v.box(-hw, -2, -3, hw, 5, 4, (x, y, z) => {
     if ((x === -hw || x === hw - 1) && (y === -2 || y === 4)) return null;
+    if (ml <= 1 && (x === -hw || x === hw - 1) && (z === -3 || z === 3) || ml <= 1 && (y === -2 || y === 4) && (z === -3 || z === 3)) return null;   // cabeça arredondada
     if (y < 0 && z > 1) return colors.belly;
     return typeof fur === 'function' ? fur(x, y, z) : fur;
   });
   // focinho (a mandíbula é outro osso) e nariz
-  v.box(-2, -1, 4, 2, 1, 4 + ml, colors.belly);
-  v.box(-1, 0, 3 + ml, 1, 1, 4 + ml, colors.nose);
+  v.box(-2, -1, 4, 2, ml <= 1 ? 0 : 1, 4 + ml, colors.belly);
+  v.box(-1, ml <= 1 ? -1 : 0, 3 + ml, 1, ml <= 1 ? 0 : 1, 4 + ml, colors.nose);
   for (const x of [-2, 1]) v.set(x, -1, 3 + ml, colors.fang);
   if (ml >= 6) v.box(-2, 1, 4, 2, 2, 3 + ml, colors.fur);   // o focinho comprido tem o dorso do pelo
   // olhos: dois voxels de largura e dois de altura com um brilho, na frente da cabeça; de lado quando o focinho é largo demais
@@ -226,7 +228,7 @@ function drawHead(v, ctx) {
       v.set(x, 2, 2, colors.glint);
     }
   }
-  if (cfg.mane === 'mane') v.box(-1, 5, 1, 1, 6, 4, colors.maneColor);   // topete
+  if (cfg.mane === 'mane') v.box(-1, 5, 0, 1, 7, 4, colors.maneColor);   // topete
   if (cfg.mane === 'ruff') {   // bochechas de pelo
     v.box(-hw - 1, -1, -2, -hw, 3, 1, colors.maneColor);
     v.box(hw, -1, -2, hw + 1, 3, 1, colors.maneColor);
@@ -252,9 +254,9 @@ function drawJaw(v, { colors, m }) {
 function earPivot(m, s) {
   switch (m.earShape) {
     case 'droopy': return [s * m.hw, 3, -0.5];
-    case 'round': return [s * 2.5, 4, -1];
-    case 'long': return [s * (m.hw === 4 ? 2.5 : 1.75), 4, -1];
-    default: return m.hw === 4 ? [s * 2 - 0.5, 4, 0] : [s * 1.5, 4, 0];
+    case 'round': return [s * 2.5, 4, m.ml <= 1 ? -0.5 : -1];
+    case 'long': return [s * (m.hw === 4 ? 2.5 : 1.75), 4, m.ml <= 1 ? -0.5 : -1];
+    default: return m.ml <= 1 ? [s * 2.5, 4, 0] : m.hw === 4 ? [s * 2 - 0.5, 4, 0] : [s * 1.5, 4, 0];
   }
 }
 function earRest(m, s) {
@@ -302,6 +304,11 @@ function drawTail(v, ctx) {
   const tip = last && cfg.tailTip && style !== 'horse' ? colors.belly : null;
   const col = (x, y, z) => tip || (style === 'horse' && i ? colors.maneColor : typeof fur === 'function' ? fur(x, y, z) : fur);
   if (style === 'thin') { v.box(-1, -1, -3, 1, 1, 0, col); return; }
+  if (style === 'horse' && i) {   // crina da cauda: uma cortina larga e fina que cai
+    const w = last ? 3 : 5, lo = -(w - 1) / 2;
+    v.box(lo, -1, -3, lo + w, 1, 0, col);
+    return;
+  }
   const stub = style === 'stub', len = stub ? 2 : 3;
   const wide = style === 'horse' ? (i === 0 || last ? 3 : 5) : stub ? 3 : (i === 0 || last ? 3 : 5);
   const lo = -(wide - 1) / 2, hi = lo + wide;
@@ -467,33 +474,42 @@ function baseClips({ root, clip, chains, m, has }) {
     },
   })), true);
 
-  // ---- Run: galope em dois tempos; patas de trás e da frente em par, corpo arqueando e voando (0,55 s)
+  // ---- Run: galope; as patas de trás e as da frente trabalham em pares (o segundo de cada par 0,07 do ciclo depois), com a
+  // fase esticada (frente à frente, trás atrás) e a recolhida (as quatro sob o corpo) bem distintas; o dorso arqueia e há
+  // duas fases aéreas (0,55 s)
   const runDur = 0.55;
-  const bias = 10;
-  const amp = clamp(deg(Math.asin(clamp((room / 2 + L * Math.sin(rad(bias))) / L, 0.1, 0.55))), 12, 34);
-  const hop = Math.min(0.12, 0.05 + 0.0022 * m.leg);
-  const kneeRun = Math.min(liftK + 25, 75);
-  /** Perna do galope na fase x: o quadril balança em seno; na metade em que vai para a frente o joelho dobra. */
-  const stride = (x, off) => {
-    const f = ((x % 1) + 1) % 1, a = off + amp * Math.sin(turn * f);
-    const swing = f >= 0.5 && f < 1 ? Math.sin(Math.PI * (f - 0.5) / 0.5) : 0;
-    return [a, kneeRun * swing];
+  const ks = clamp(Math.min(0.5 * L, room / 2 + 1.5) / 14, 0.05, 1.1) * clamp((room + 1) / 4, 0.1, 1);   // encolhe os ângulos quando as patas se atrapalham
+  const kf = clamp(0.35 + ks, 0.25, 1) * clamp((room + 3) / 6, 0.25, 1);                                   // e a dobra dos joelhos
+  const hop = Math.min(0.13, 0.05 + 0.0024 * m.leg);
+  // [fase, quadril, joelho] de cada perna num ciclo (o quadril positivo leva o pé para trás)
+  const HIND = [[0, -24, 62], [0.1, -28, 12], [0.34, 22, 0], [0.48, 32, 34], [0.74, 4, 78], [1, -24, 62]];
+  const FRONT = [[0, -30, 4], [0.3, 14, 0], [0.45, 30, 44], [0.7, 12, 88], [0.88, -14, 40], [1, -30, 4]];
+  const track = (keys, f) => {
+    for (let i = 1; i < keys.length; i++) {
+      if (f <= keys[i][0]) {
+        const A = keys[i - 1], B = keys[i], u = smooth((f - A[0]) / (B[0] - A[0]));
+        return [lerp(A[1], B[1], u), lerp(A[2], B[2], u)];
+      }
+    }
+    return [keys[0][1], keys[0][2]];
   };
+  const bump = (u, c, w) => { const d = Math.abs(((u - c + 0.5) % 1 + 1) % 1 - 0.5); return d < w ? Math.cos(Math.PI * d / (2 * w)) ** 2 : 0; };
   const Run = build('Run', runDur, wave(22, runDur, (u) => {
+    const arch = Math.cos(turn * u);               // 1 no recolhido (dorso arqueado, focinho para baixo), -1 no esticado
     const p = {
-      Corpo: [9 * Math.sin(turn * u + 0.9), 0, 1.5 * Math.sin(turn * u)],
-      ...neck(-8 - 7 * Math.sin(turn * u + 0.9)),
-      Cabeca: [8 * Math.sin(turn * u + 0.9) + 6, 0, 0],
-      Mandibula: [6 + 4 * Math.sin(turn * u), 0, 0],
-      ...ears((s) => [-28, 0, s * 4]),
-      ...tail((t, i) => [-6 * Math.sin(turn * u + 0.9) - 4 * t, sw[m.tailStyle] * 6 * Math.sin(turn * u - i), 0]),
+      Corpo: [9 * arch + 1, 0, 1.2 * Math.sin(turn * u)],
+      ...neck(-6 * arch - 6),
+      Cabeca: [3 * arch + 2, 0, 0],
+      Mandibula: [8 - 5 * arch, 0, 0],
+      ...ears((s) => [-30, 0, s * 4]),
+      ...tail((t, i) => [-4 * arch - 6 * t, sw[m.tailStyle] * 5 * Math.sin(turn * u - i), 0]),
     };
     for (const { id } of LEGS) {
-      const isHind = id[1] === 'T', ph = (isHind ? 0 : 0.5) + (id[0] === 'E' ? 0.04 : 0);
-      const [a, k] = stride(u - ph, isHind ? bias : -bias);
-      p['Pata' + id] = [a, 0, 0]; p['Canela' + id] = [k, 0, 0];
+      const hindLeg = id[1] === 'T', ph = (hindLeg ? 0 : 0.45) + (id[0] === 'E' ? 0.07 : 0);
+      const [a, k] = track(hindLeg ? HIND : FRONT, (((u - ph) % 1) + 1) % 1);
+      p['Pata' + id] = [a * ks, 0, 0]; p['Canela' + id] = [k * kf, 0, 0];
     }
-    return { p, y: hop * Math.max(0, Math.sin(turn * u + 0.2)) ** 1.2 };
+    return { p, y: hop * (bump(u, 0.62, 0.14) + 0.45 * bump(u, 0.99, 0.1)) };
   }), true);
 
   // ---- poses de apoio com o corpo deslocado (bote, recuo) ou agachado
@@ -559,13 +575,24 @@ function baseClips({ root, clip, chains, m, has }) {
   const avail = 2 * (m.half - (m.slender ? 3 : 4)) - 4, fold = clamp(0.5 * avail / T, 0.05, 1) ** 2;
   const sitHip = (a) => -a * fold, tilt = 0.3 + 0.7 * Math.sqrt(fold);
   const sitLegs = (hipH, kneeH) => legs((id) => (id[1] === 'T' ? [sitHip(-hipH), 32 + Math.abs(sitHip(-hipH))] : [33 * tilt, 0]));
-  const Sit = build('Sit', 1.3, [
+  // pernas longas e cascos: deita com as pernas dobradas sob o corpo, em vez de sentar como cachorro
+  const lie = (fa, ka, ha, kh) => legs((id) => (id[1] === 'F' ? [fa, ka] : [ha, kh]));
+  const reachH = clamp(avail / (T * 1.4), 0.3, 1);
+  const LieDown = () => build('Sit', 1.7, [
+    { t: 0, p: {} },
+    { t: 0.4, ease: 'inOut', p: { Corpo: [5, 0, 0], ...neck(-4), Cabeca: [4, 0, 0], ...ears(() => [-8, 0, 0]), ...tail(() => [-3, 0, 0]), ...lie(-24, 52, 14, 20) } },
+    { t: 0.9, ease: 'inOut', p: { Corpo: [7, 0, 0], ...neck(-6), Cabeca: [5, 0, 0], ...ears(() => [-10, 0, 0]), ...tail(() => [-6, 0, 0]), ...lie(-74, 148, -26 * reachH, 70) } },
+    { t: 1.35, ease: 'inOut', p: { Corpo: [4, 0, 0], ...neck(2), Cabeca: [8, 0, 0], Mandibula: [2, 0, 0], ...ears(() => [0, 0, 0]), ...tail(() => [-10, 0, 0]), ...lie(-80, 156, -58 * reachH, 134) } },
+    { t: 1.7, ease: 'out', p: { Corpo: [3, 0, 0], ...neck(0), Cabeca: [10, 0, 0], Mandibula: [2, 0, 0], ...ears(() => [-3, 0, 0]), ...tail(() => [-12, 0, 0]), ...lie(-80, 156, -60 * reachH, 136) } },
+  ], false);
+  const Sit = m.lieDown ? LieDown() : build('Sit', 1.3, [
     { t: 0, p: {} },
     { t: 0.32, ease: 'inOut', p: { Corpo: [-8, 0, 0], ...neck(8), Cabeca: [-4, 0, 0], ...ears(() => [-10, 0, 0]), ...tail(() => [-4, 0, 0]), ...legs((id) => (id[1] === 'T' ? [sitHip(34), 24 + Math.abs(sitHip(34))] : [8, 0])) } },
     { t: 0.8, ease: 'inOut', p: { Corpo: [-36 * tilt, 0, 0], ...neck(30), Cabeca: [-10, 0, 0], Mandibula: [2, 0, 0], ...ears(() => [4, 0, 0]), ...tail(() => [-12, 0, 0]), ...sitLegs(-96, 128) } },
     { t: 1.05, ease: 'out', p: { Corpo: [-33 * tilt, 0, 0], ...neck(28), Cabeca: [-6, 0, 0], ...ears(() => [0, 0, 0]), ...tail(() => [-14, 0, 0]), ...sitLegs(-92, 122) } },
     { t: 1.3, ease: 'inOut', p: { Corpo: [-34 * tilt, 0, 0], ...neck(29), Cabeca: [-8, 0, 0], Mandibula: [2, 0, 0], ...ears(() => [-2, 0, 0]), ...tail(() => [-13, 0, 0]), ...sitLegs(-94, 125) } },
   ], false);
+
 
   return { Idle, Walk, Run, Attack, Hit, Death, Jump, Sit };
 }

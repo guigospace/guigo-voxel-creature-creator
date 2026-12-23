@@ -2,6 +2,7 @@
 //
 //   node ferramentas/previa-quadruped.mjs presets                       → previas/quadruped/presets.png
 //   node ferramentas/previa-quadruped.mjs clipes dog,horse [Walk,Run]   → previas/quadruped/<predef>-<clipe>.png e .gif
+//   node ferramentas/previa-quadruped.mjs par cat wolf                 → previas/quadruped/cat-x-wolf.png
 //   node ferramentas/previa-quadruped.mjs um dog Walk [giro]            → um clipe só, em previas/quadruped/
 //
 // Usa o chrome-headless-shell já instalado (variável CHROME_HEADLESS para outro caminho), um servidor local próprio e o
@@ -66,6 +67,7 @@ quadros[0].save(gif, save_all=True, append_images=quadros[1:], duration=dur, loo
 try {
   const [, , cmd, a, b, c] = process.argv;
   if (cmd === 'presets') { await foto({ modo: 'presets' }, path.join(SAIDA, 'presets.png'), 3360, 1120); console.log('presets.png'); }
+  else if (cmd === 'par') { await foto({ modo: 'par', a, b }, path.join(SAIDA, `${a}-x-${b}.png`), 2400, 1100); console.log(`${a}-x-${b}.png`); }
   else if (cmd === 'um') await clipe(a, b, c ? Number(c) : 55);
   else if (cmd === 'clipes') {
     const lista = (b || 'Idle,Walk,Run,Attack,Hit,Death,Jump,Sit').split(',');

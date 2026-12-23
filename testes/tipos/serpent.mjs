@@ -1,7 +1,7 @@
 // serpent.mjs — testes do tipo `serpent`: presets e extremos montam, determinismo, faces coplanares, chão e colisão
 // em todos os clipes, curvas sem frestas, encaixes, troca de peças e GLB.
 //
-//   node testes/tipos/serpent.mjs [--rapido | --completo]
+//   node testes/tipos/serpent.mjs [--rapido | --completo | --so=cobra,giant]
 //     padrão: os 6 presets e 3 extremos nos clipes (~5 min); --rapido: 4 configurações (~1 min); --completo: os 6 extremos também (~8 min)
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
@@ -85,7 +85,8 @@ console.log('curvas sem frestas (junta ≤ limite do avanço de cada segmento)')
 
 console.log('clipes: duração, laço, impacto, chão e colisão');
 {
-  const nomesClipes = rapido ? ['cobra', 'giant', 'extremo 1', 'extremo 4'] : completo ? [...feitas.keys()] : [...Object.keys(SERPENT_PRESETS), 'extremo 1', 'extremo 2', 'extremo 4'];
+  const so = (process.argv.find((x) => x.startsWith('--so=')) || '').slice(5).split(',').filter(Boolean);   // --so=viper,cobra: só esses nos clipes (para dividir em processos)
+  const nomesClipes = so.length ? so : rapido ? ['cobra', 'giant', 'extremo 1', 'extremo 4'] : completo ? [...feitas.keys()] : [...Object.keys(SERPENT_PRESETS), 'extremo 1', 'extremo 2', 'extremo 4'];
   const t0 = Date.now();
   for (const id of nomesClipes) {
     const c = feitas.get(id);

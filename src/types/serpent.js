@@ -14,6 +14,7 @@
 // aponta, no plano do chão) e `elev` (quanto o osso aponta para cima). As rotações de cada osso são a diferença para
 // o osso pai; assim uma onda ou uma curva em S são escritas como uma função da posição no corpo.
 
+import { Euler, Quaternion } from 'three';
 import { mix, darken } from 'guigo-voxel-engine';
 
 const VOXEL = 0.025;
@@ -25,6 +26,8 @@ const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const lerp = (a, b, t) => a + (b - a) * t;
 const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const sg = (i) => (i % 2 ? SEAM : -SEAM);
+/** Desencontro vertical de cada segmento: sobe um SEAM por vez e volta a cada 7, para que nenhum vizinho próximo (curvas em S) fique à mesma altura. */
+const sy = (i) => (i % 7 === 0 ? -6 * SEAM : SEAM);
 
 // ======================================================================================
 // campos, presets
@@ -93,10 +96,11 @@ function measure(cfg) {
   const m = {
     R0, L, N, F, T, U: N * L, ext: clamp(Math.ceil(R0 / 1.5), 1, L), rn, taper: cfg.taper,
     tri, hw, hwS: tri ? Math.max(1, Math.round(hw * 0.45)) : hw, hl, th, jh, hinge: Math.max(2, Math.round(hl * 0.3)),
-    fl: R0 >= 5 ? 3 : 2, hoodX: 0, hoodLen: 3 * L - 1, tipR: 1,
+    fl: R0 >= 5 ? 3 : 2, hh: 1, hoodW: 4, hoodLen: Math.round(33 / L), tipR: 1,
   };
   m.tipR = radiusAt(m, 0);
-  m.hoodX = halfWidth(rn, R0);
+  m.hh = Math.max(1, Math.round(0.7 * rn));        // eixo da dobra do capelo (voxels do centro)
+  m.hoodW = hw + 4 - m.hh;                           // quanto o capelo sai do eixo quando aberto
   return m;
 }
 
@@ -255,13 +259,19 @@ function drawTongueTip(v, { colors }) {
   for (const x of [-2, 1]) v.set(x, 0, 2, colors.tongue);
 }
 
+/** Capelo: placa achatada, larga logo abaixo da cabeça e afinando para baixo. Cada metade gira em torno do eixo z, na
+ * lateral do pescoço: aberta, fica no plano do pescoço; dobrada (168°), deita-se por dentro do pescoço. */
 function drawHood(v, { m, colors }, side) {                    // side: -1 direita (-X), 1 esquerda
-  const len = m.hoodLen, ya = -m.R0 + 1, yb = -m.R0 + m.th + 2, cz = (len - 1) / 2, cy = (ya + yb - 1) / 2;
-  const rz = len / 2 + 0.3, ry = (yb - ya) / 2 + 0.3;
-  for (let z = 0; z < len; z++) for (let y = ya; y < yb; y++) {
-    if (((z - cz) / rz) ** 2 + ((y - cy) / ry) ** 2 > 1) continue;
-    const spot = z >= len / 2 - 1 && z <= len / 2 && y >= Math.round(cy) && y <= Math.round(cy) + 1;
-    v.set(side < 0 ? -1 : 0, y, z - len, spot ? colors.mark : y < ya + 2 ? colors.belly : colors.scales);
+  const len = m.hoodLen;
+  for (let z = 1; z <= len; z++) {
+    const t = (z - 1) / (len - 1);
+    const w = Math.max(1, Math.round(m.hoodW * (1 - 0.85 * t ** 1.6)) - (z === 1 ? 1 : 0));
+    for (let x = 0; x < w; x++) {
+      const xx = side > 0 ? x : -1 - x, rim = x === w - 1 && w > 2;
+      const spot = x >= m.hh && x <= m.hh + 1 && z >= 3 && z <= 4;               // o "óculo" nas costas do capelo
+      v.set(xx, -1, -z, spot ? colors.mark : rim ? colors.scales : colors.belly);
+      v.set(xx, 0, -z, colors.scales);
+    }
   }
 }
 
@@ -325,22 +335,22 @@ export const SERPENT = {
   }),
 
   bones: [
-    { name: 'Corpo', pivot: ({ m }) => [0, m.R0, 0], draw: drawRoot },
+    { name: 'Corpo', pivot: ({ m }) => [0, m.R0, 0], rotation: ({ m }) => restRot(m)[m.T], draw: drawRoot },
     {
       chain: 'Cauda', parent: 'Corpo', count: ({ m }) => m.T,
-      pivot: ({ m }) => [SEAM, SEAM, -SEAM], step: ({ m, i }) => [sg(i), sg(i), -m.L + sg(i)], draw: drawTail,
+      pivot: ({ m }) => [SEAM, SEAM, -SEAM], step: ({ m, i }) => [sg(i), sy(i), -m.L + sg(i)], rotation: ({ m, i }) => restRot(m)[m.T - 1 - i], draw: drawTail,
     },
     {
       chain: 'Frente', parent: 'Corpo', count: ({ m }) => m.F,
-      pivot: ({ m }) => [SEAM, SEAM, m.L + SEAM], step: ({ m, i }) => [sg(i), sg(i), m.L + sg(i)], draw: drawFront,
+      pivot: ({ m }) => [SEAM, SEAM, m.L + SEAM], step: ({ m, i }) => [sg(i), sy(i), m.L + sg(i)], rotation: ({ m, i }) => restRot(m)[m.T + 1 + i], draw: drawFront,
     },
     // a cabeça se desencontra 2×SEAM: o avanço do penúltimo segmento chega até ela, e 1×SEAM coincidiria com ele
-    { name: 'Cabeca', parent: 'Frente:last', pivot: ({ m }) => [2 * SEAM, 2 * SEAM, m.L + 2 * SEAM], draw: drawHead },
+    { name: 'Cabeca', parent: 'Frente:last', pivot: ({ m }) => [2 * SEAM, 2 * SEAM, m.L + 2 * SEAM], rotation: ({ m }) => restRot(m)[m.T + m.F + 1], draw: drawHead },
     { name: 'Mandibula', parent: 'Cabeca', pivot: ({ m }) => [0, m.jh - m.R0, m.hinge], draw: drawJaw },
     { name: 'Lingua', parent: 'Cabeca', pivot: ({ m }) => [SEAM, jawTop(m) - 1 + SEAM, m.hl - 3 + SEAM], draw: drawTongue },
     { name: 'PontaLingua', parent: 'Lingua', pivot: [0, 0, 5], draw: drawTongueTip },
-    { name: 'CapeloD', parent: 'Frente:last', when: ({ cfg }) => cfg.hood, pivot: ({ m }) => [-m.hoodX, 0, m.L - 1], draw: (v, c) => drawHood(v, c, -1) },
-    { name: 'CapeloE', parent: 'Frente:last', when: ({ cfg }) => cfg.hood, pivot: ({ m }) => [m.hoodX, 0, m.L - 1], draw: (v, c) => drawHood(v, c, 1) },
+    { name: 'CapeloD', parent: 'Frente:last', when: ({ cfg }) => cfg.hood, pivot: ({ m }) => [-m.hh - SEAM, -Math.max(1, Math.round(m.rn) - 1) + SEAM, m.L - 3 - SEAM], rotation: () => [0, 0, -HOOD_REST_ANGLE], draw: (v, c) => drawHood(v, c, -1) },
+    { name: 'CapeloE', parent: 'Frente:last', when: ({ cfg }) => cfg.hood, pivot: ({ m }) => [m.hh + SEAM, -Math.max(1, Math.round(m.rn) - 1) + SEAM, m.L - 3 - SEAM], rotation: () => [0, 0, HOOD_REST_ANGLE], draw: (v, c) => drawHood(v, c, 1) },
     {
       chain: 'Chocalho', parent: 'Cauda:last', when: ({ cfg }) => cfg.rattle, count: 2,
       pivot: ({ m }) => [SEAM, SEAM, -m.L - SEAM], step: ({ i }) => [sg(i), sg(i), -4 + sg(i)], draw: drawRattle,
@@ -370,18 +380,28 @@ function curve(vals, x) {
 }
 const EASE = { linear: (u) => u, in: (u) => u * u, out: (u) => 1 - (1 - u) * (1 - u), inOut: (u) => u * u * (3 - 2 * u) };
 
-/** @param {import('guigo-voxel-rig').RigClipContext} ctx */
-function serpentClips({ clip, chains, has, m, cfg }) {
-  const T = chains.Cauda.length, F = chains.Frente.length, L = m.L;
-  const spine = [...chains.Cauda].reverse().concat('Corpo', chains.Frente, 'Cabeca');   // da ponta à cabeça
-  const n = spine.length, iR = T, iH = n - 1;
-  const parentOf = (q) => (q < iR ? q + 1 : q > iR ? q - 1 : -1);
-  const hood = has('CapeloD'), rattle = has('Chocalho1');
-  const Rn = clamp(Math.round(n * 0.38), 6, F + 1);               // ossos erguidos (com a cabeça)
-  const raised = (q) => q >= n - Rn;
-  const along = (q) => (q - (n - Rn)) / (Rn - 1);                  // 0 na base do erguido, 1 na cabeça
-  const sHead = (q) => iH - q;                                     // segmentos até a cabeça
+// ----- formas -----
+const GUARD = [0, 40, 78, 90, 88, 82, 22];                               // S do pescoço em guarda (graus de elevação)
+const PULL = [0, 55, 100, 118, 108, 60, -22];                             // recolhido para o bote
+const STRIKE = [0, 30, 44, 34, 10, -4, -12];                              // esticado para a frente
+const HOOD_FOLD = 168;                                                    // capelo dobrado (graus); 0 = aberto e plano
+const HOOD_REST = 0.97;                                                   // abertura (0 a 1) do capelo no repouso e no Idle
+const HOOD_REST_ANGLE = HOOD_FOLD * (1 - HOOD_REST);
 
+/**
+ * Formas do corpo, só a partir das medidas: servem ao repouso do rig e aos clipes (que partem da mesma pose).
+ * Uma pose é { yaw, elev, jaw, hood, … }: yaw e elev têm um ângulo por osso, da ponta da cauda à cabeça.
+ */
+const shapeCache = new WeakMap();
+function shapeOf(m) {
+  if (shapeCache.has(m)) return shapeCache.get(m);
+  const L = m.L, T = m.T, F = m.F, n = T + F + 2, iR = T, iH = n - 1;
+  const Rn = clamp(Math.round(n * 0.38), 6, F + 1);               // ossos erguidos (com a cabeça)
+  const G = n - Rn;                                                // ossos deitados no chão (índices 0 a G-1)
+  const raised = (q) => q >= G;
+  const along = (q) => (q - G) / (Rn - 1);                         // 0 na base do erguido, 1 na cabeça
+  const sHead = (q) => iH - q;                                     // segmentos até a cabeça
+  const parentOf = (q) => (q < iR ? q + 1 : q > iR ? q - 1 : -1);
   const blank = () => ({
     yaw: new Array(n).fill(0), elev: new Array(n).fill(0),
     jaw: 0, hood: 0, tp: 0, ty: 0, tp2: 0, ty2: 0, rattle: 0, x: 0, y: 0, z: 0,
@@ -402,6 +422,28 @@ function serpentClips({ clip, chains, has, m, cfg }) {
     }
     return out;
   };
+
+  // O corpo no chão faz um S suave: o rumo de cada osso oscila ao longo do corpo e se apaga na base do trecho erguido.
+  const lam = Math.max(8, G * 0.85), sAmp = Math.min(38, 0.7 * lim * lam / TAU);
+  const ground = (P, k = 1, u = 0) => {
+    for (let q = 0; q < G; q++) {
+      const s = G - q;
+      P.yaw[q] += k * sAmp * sstep(0.4, 4, s) * (1 + 0.05 * Math.sin(TAU * u)) * Math.sin(TAU * s / lam + 0.9 + 0.3 * Math.sin(TAU * u));
+    }
+    return P;
+  };
+  /** Guarda: frente erguida em S, balanço leve; é também o repouso (u = 0). */
+  const guard = (u = 0, sw = 1) => {
+    const P = raise(blank(), GUARD, 1 + 0.025 * Math.sin(TAU * u));
+    sway(P, 20 * sw, TAU * u);
+    ground(P, 1, u);
+    P.hood = HOOD_REST + 0.04 * Math.sin(TAU * u);
+    return P;
+  };
+  const rest = limit(guard(0));
+  /** Rotação de repouso de cada osso do espinhaço (graus Euler XYZ): a diferença para o pai; a raiz é absoluta. */
+  const restRot = rest.yaw.map((_, q) => { const a = parentOf(q); return a < 0 ? [-rest.elev[q], rest.yaw[q], 0] : [-(rest.elev[q] - rest.elev[a]), rest.yaw[q] - rest.yaw[a], 0]; });
+
   /** Altura (voxels) do ponto mais baixo da frente do corpo e da cabeça, só pela elevação dos ossos (vista de lado). */
   const lowest = (P) => {
     let py = m.R0 + P.y, low = Infinity;
@@ -415,16 +457,35 @@ function serpentClips({ clip, chains, has, m, cfg }) {
     for (const z of [0, m.hl - 1 - m.hinge]) low = Math.min(low, jy + z * Math.sin(ej) - m.jh * Math.cos(ej));
     return low;
   };
+  const out = { T, F, n, iR, iH, Rn, G, raised, along, sHead, parentOf, blank, raise, sway, limit, lowest, ground, guard, lim, restRot };
+  shapeCache.set(m, out);
+  return out;
+}
+const restRot = (m) => shapeOf(m).restRot;
+
+/** @param {import('guigo-voxel-rig').RigClipContext} ctx */
+function serpentClips({ clip, chains, has, m, cfg }) {
+  const L = m.L, F = m.F;
+  const { n, iR, iH, Rn, raised, along, sHead, parentOf, blank, raise, sway, limit, lowest, ground, guard, lim, restRot: rr } = shapeOf(m);
+  const spine = [...chains.Cauda].reverse().concat('Corpo', chains.Frente, 'Cabeca');   // da ponta à cabeça
+  const hood = has('CapeloD'), rattle = has('Chocalho1');
+
+  const qKey = new Quaternion(), eul = new Euler();
+  const restInv = rr.map((r) => new Quaternion().setFromEuler(new Euler(rad(r[0]), rad(r[1]), 0)).invert());
   const toKey = (t, P0) => {
     const P = limit(P0), p = {};
     const low = lowest(P); if (low < 0) P.y -= low;           // a cabeça nunca entra no chão: o corpo todo sobe o que faltar
     for (let q = 0; q < n; q++) {
       const a = parentOf(q);
-      p[spine[q]] = a < 0 ? [-P.elev[q], P.yaw[q], 0] : [-(P.elev[q] - P.elev[a]), P.yaw[q] - P.yaw[a], 0];
+      const v = a < 0 ? [-P.elev[q], P.yaw[q]] : [-(P.elev[q] - P.elev[a]), P.yaw[q] - P.yaw[a]];
+      // o construtor de clipes compõe a chave com o repouso (repouso × chave): a chave é o que falta para chegar na pose
+      qKey.setFromEuler(eul.set(rad(v[0]), rad(v[1]), 0)).premultiply(restInv[q]);
+      eul.setFromQuaternion(qKey, 'XYZ');
+      p[spine[q]] = [eul.x * 180 / Math.PI, eul.y * 180 / Math.PI, eul.z * 180 / Math.PI];
     }
     p.Mandibula = [P.jaw, 0, 0];
     p.Lingua = [P.tp, P.ty, 0]; p.PontaLingua = [P.tp2, P.ty2, 0];
-    if (hood) { p.CapeloD = [0, P.hood, 0]; p.CapeloE = [0, -P.hood, 0]; }
+    if (hood) { const d = HOOD_REST_ANGLE - HOOD_FOLD * (1 - P.hood); p.CapeloD = [0, 0, d]; p.CapeloE = [0, 0, -d]; }
     if (rattle) { p.Chocalho1 = [0, P.rattle, 0]; p.Chocalho2 = [0, -1.3 * P.rattle, 0]; }
     return { t, x: P.x * VOXEL, y: P.y * VOXEL, z: P.z * VOXEL, p };
   };
@@ -452,18 +513,6 @@ function serpentClips({ clip, chains, has, m, cfg }) {
     P.jaw += 3 * e;
   };
 
-  // ----- formas -----
-  const GUARD = [0, 40, 78, 90, 84, 52, 8];                                // S do pescoço em guarda (graus de elevação)
-  const PULL = [0, 55, 100, 118, 108, 60, -22];                             // recolhido para o bote
-  const STRIKE = [0, 30, 44, 34, 10, -4, -12];                              // esticado para a frente
-  const guard = (u = 0, sw = 1) => {
-    const P = raise(blank(), GUARD, 1 + 0.025 * Math.sin(TAU * u));
-    sway(P, 20 * sw, TAU * u);
-    for (let q = 0; q < n; q++) if (q < n - Rn) P.yaw[q] += 3.5 * Math.sin(TAU * u - 0.55 * sHead(q) * 0.5);
-    if (hood) P.hood = 50 + 8 * Math.sin(TAU * u);
-    return P;
-  };
-
   // ----- Idle: parte da frente erguida, balanço leve, língua -----
   const idleD = 3;
   const Idle = clip('Idle', idleD, sample(idleD, 20, (u) => {
@@ -488,14 +537,14 @@ function serpentClips({ clip, chains, has, m, cfg }) {
   const walkD = 1.6, runD = 0.8;
   const Walk = clip('Walk', walkD, sample(walkD, 24, (u) => {
     const P = wave(u, { amp: 32, waves: 16, head: 6, lift: 18 });
-    flick(P, u, [[0.55, 0.75]]); if (hood) P.hood = 6;
+    flick(P, u, [[0.55, 0.75]]);
     if (rattle) P.rattle = 5 * Math.sin(TAU * 8 * u);
     return P;
   }, true));
   Walk.userData.speed = 16 * L * VOXEL / walkD;
   const Run = clip('Run', runD, sample(runD, 30, (u) => {
     const P = wave(u, { amp: 40, waves: 13, head: 8, lift: 28 });
-    P.jaw += 6; if (hood) P.hood = 3;
+    P.jaw += 6;
     for (let q = 0; q < n; q++) if (q < iR) P.elev[q] = 0;
     if (rattle) P.rattle = 9 * Math.sin(TAU * 8 * u);
     return P;
@@ -506,13 +555,13 @@ function serpentClips({ clip, chains, has, m, cfg }) {
   const atkD = 1.7, impact = 0.8;
   const pullPose = () => {
     const P = raise(blank(), PULL);
-    sway(P, 28, 0.6, 1.2);
-    P.hood = hood ? 62 : 0; P.jaw = 14; P.z = -L * 1.8;
+    sway(P, 28, 0.6, 1.2); ground(P, 1.15, 0.1);
+    P.hood = 0.97; P.jaw = 14; P.z = -L * 1.8;
     return P;
   };
   const strikePose = () => {
-    const P = raise(blank(), STRIKE);
-    P.hood = hood ? 78 : 0; P.jaw = 52; P.z = L * 1.2; P.tp = 6;
+    const P = raise(blank(), STRIKE); ground(P, 0.45, 0);
+    P.hood = 1; P.jaw = 52; P.z = L * 1.2; P.tp = 6;
     for (let q = 0; q < n; q++) if (raised(q)) P.yaw[q] = 0;
     return P;
   };
@@ -524,7 +573,7 @@ function serpentClips({ clip, chains, has, m, cfg }) {
     { t: 0.66, P: (() => { const P = pullPose(); sway(P, 4, 1.4, 1.2); P.jaw = 20; return P; })(), ease: 'linear' },   // treme, abre
     { t: impact, P: strikePose(), ease: 'in' },                                      // o bote acelera até o contato
     { t: impact + 0.1, P: biteP, ease: 'out' },                                      // a mandíbula fecha
-    { t: impact + 0.22, P: (() => { const P = strikePose(); P.jaw = 6; P.yaw = P.yaw.map((_, q) => (raised(q) ? 8 * along(q) : 0)); return P; })(), ease: 'inOut' },
+    { t: impact + 0.22, P: (() => { const P = strikePose(); P.jaw = 6; P.yaw = P.yaw.map((y, q) => (raised(q) ? 8 * along(q) : y)); return P; })(), ease: 'inOut' },
     { t: atkD, P: g0, ease: 'out' },
   ];
   const Attack = clip('Attack', atkD, sample(atkD, 30, (u, t) => {
@@ -561,7 +610,7 @@ function serpentClips({ clip, chains, has, m, cfg }) {
     for (let q = 0; q < n; q++) P.yaw[q] = coil.psi[q];
     raise(P, [0, 44, 82, 90, 80, 50, 8], 1 + 0.03 * Math.sin(TAU * u));
     for (let q = coil.qr; q < n; q++) P.yaw[q] = 10 * (0.2 + 0.8 * (q - coil.qr) / Math.max(1, n - 1 - coil.qr)) * Math.sin(TAU * u - 0.5 * (q - coil.qr));
-    if (hood) P.hood = 30 + 6 * Math.sin(TAU * u);
+    P.hood = 0.88 + 0.04 * Math.sin(TAU * u);
     flick(P, u, [[0.2, 0.34], [0.66, 0.74]]);
     P.x = coil.root[0]; P.z = coil.root[1];
     if (rattle) P.rattle = 14 * bump(u, 0.1, 0.9) * Math.sin(TAU * 12 * u);
@@ -572,7 +621,7 @@ function serpentClips({ clip, chains, has, m, cfg }) {
   const hitD = 0.7;
   const hitKeys = [
     { t: 0, P: g0 },
-    { t: 0.1, P: (() => { const P = raise(blank(), PULL, 0.85); P.jaw = 30; P.hood = hood ? 55 : 0; P.z = -L; return P; })(), ease: 'out' },
+    { t: 0.1, P: (() => { const P = raise(blank(), PULL, 0.85); ground(P, 1, 0); P.jaw = 30; P.hood = 0.9; P.z = -L; return P; })(), ease: 'out' },
     { t: hitD, P: g0, ease: 'inOut' },
   ];
   const Hit = clip('Hit', hitD, sample(hitD, 30, (u, t) => {
@@ -586,8 +635,9 @@ function serpentClips({ clip, chains, has, m, cfg }) {
   const deathD = 2.2;
   const flat = blank();
   for (let q = 0; q < n; q++) flat.yaw[q] = 22 * Math.sin(-0.55 * sHead(q) + 0.4) * (0.4 + 0.6 * sstep(0, 5, sHead(q)));
-  flat.yaw[iH] = flat.yaw[iH - 1]; flat.elev[iH] = 18;   // sem virar a cabeça: de lado ela afundaria no chão flat.jaw = 22; flat.tp = 14; flat.z = L * 0.5;
-  const pull = (() => { const P = raise(blank(), PULL, 1); P.jaw = 24; P.hood = hood ? 70 : 0; P.z = -L * 0.5; return P; })();
+  flat.yaw[iH] = flat.yaw[iH - 1]; flat.elev[iH] = 18;   // sem virar a cabeça: de lado ela afundaria no chão
+  flat.tp = 14;
+  const pull = (() => { const P = raise(blank(), PULL, 1); ground(P, 1.1, 0); P.jaw = 24; P.hood = 0.95; P.z = -L * 0.5; return P; })();
   const deathKeys = [
     { t: 0, P: g0 },
     { t: 0.3, P: pull, ease: 'out' },                                                // um último arranco para trás

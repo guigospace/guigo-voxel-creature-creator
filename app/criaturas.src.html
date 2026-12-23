@@ -37,6 +37,8 @@
   .cartao{display:flex;flex-direction:column;align-items:center;gap:3px;padding:5px 3px;font-size:12px;line-height:1.15;text-align:center}
   .cartao img{width:72px;height:72px}
   .tipo img.vazia,.cartao img.vazia{opacity:.35}
+  .arma{display:grid;grid-template-columns:1fr 34px 34px;gap:4px 6px;align-items:center;margin-bottom:6px}
+  .arma .rot{grid-column:1/-1;margin:0} .arma select{width:100%;min-width:0} .arma input[type=color]{width:34px;height:28px;padding:1px} .arma input:disabled{opacity:.25}
   /* ações fixas no fim do painel */
   #acoes{position:sticky;bottom:0;margin:12px -14px 0;padding:10px 14px;background:#1a1510;border-top:1px solid var(--borda);display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px}
   .bt{background:#3a2d1e;border:1px solid #6a5032;color:var(--txt);border-radius:7px;padding:8px 6px;cursor:pointer;font-weight:600;font-size:13px;font-family:inherit}
@@ -81,7 +83,6 @@
     <div class="rot">Nome</div><input type="text" id="name" value="">
     <details open><summary>Predefinições</summary><div class="sec"><div id="predef"></div></div></details>
     <div id="controles"></div>
-    <!-- Lugar previsto para as armas das criaturas: a seção só aparece se o tipo (rig) expuser armas (ver montarArmas). -->
     <details id="secaoArmas" hidden><summary>Armas</summary><div class="sec" id="armas"></div></details>
     <div id="acoes">
       <div id="sorteio"><button class="bt" id="aleatorio" title="Sorteia todos os campos do tipo a partir da semente">🎲 Aleatório</button><input type="number" id="semente" min="0" step="1" title="Semente do sorteio (a mesma semente dá a mesma criatura)"></div>
@@ -268,7 +269,7 @@ function trocarTipo(tipo, cfg) {
   const predef = PREDEFINICOES[tipo], primeira = predef && Object.keys(predef)[0];
   if (!cfg) { cfg = primeira ? predef[primeira] : rig.defaults; presetAtual = primeira || ''; }
   criar(tipo, cfg);
-  montarControles(rig); montarPredefinicoes(rig); montarArmas(rig);
+  montarControles(rig); montarPredefinicoes(rig);
   sincronizar(); enquadrar(true);
   document.querySelectorAll('#tipos .tipo').forEach((b) => b.classList.toggle('on', b.dataset.tipo === tipo));
 }
@@ -384,9 +385,10 @@ function sincronizar() {
       const i = box.querySelector('input'); if (document.activeElement !== i) i.value = '#' + String(v).padStart(6, '0');
     }
   }
+  montarArmas();
   document.querySelectorAll('#predef .cartao').forEach((b) => b.classList.toggle('on', b.dataset.pre === presetAtual && mesmaConfig(predefNormalizada(tipoAtual, b.dataset.pre), cfg)));
 }
-const semNome = (c) => { const { name, ...r } = c; return JSON.stringify(r, Object.keys(r).sort()); };
+const semNome = (c) => { const { name, weapons, ...r } = c; return JSON.stringify(r, Object.keys(r).sort()); };
 const mesmaConfig = (a, b) => !!a && semNome(a) === semNome(b);
 const _predefNorm = {};
 function predefNormalizada(tipo, id) {
@@ -396,14 +398,35 @@ function predefNormalizada(tipo, id) {
 }
 $('name').oninput = (e) => { if (atual) atual.config.name = e.target.value; };
 
-// ---------- armas (lugar previsto) ----------
-// A outra frente do projeto acrescenta armas nas criaturas. Quando o tipo (rig) expuser armas, a seção "Armas" é montada aqui,
-// com a lista vinda do tipo; hoje nenhum tipo expõe, então ela fica escondida. Não depende da API de armas ainda.
-function montarArmas(rig) {
-  const api = rig.weapons || rig.definition?.weapons;
-  $('secaoArmas').hidden = !api;
-  $('armas').innerHTML = '';
-  // if (api) { ...montar os controles de armas a partir de `api` e chamar atual.updateConfig / setPart como nos outros campos }
+// ---------- armas ----------
+// Um seletor por encaixe da criatura atual (o polvo tem um por tentáculo), com as armas registradas que servem nele.
+const ROTULOS_ENCAIXE = { boca: 'Boca', cauda: 'Cauda', costas: 'Costas (guardada)', garraD: 'Garra direita', garraE: 'Garra esquerda' };
+const rotuloEncaixe = (n) => (n === 'boca' && tipoAtual === 'bird' ? 'Bico' : ROTULOS_ENCAIXE[n] || n.replace(/^tentaculo(\d+)$/, 'Tentáculo $1'));
+function armar(encaixe, arma) { aplicarConfig(null, () => equipWeapons(atual, { [encaixe]: arma }, { mixer })); }
+function montarArmas() {
+  const alvo = $('armas'), usaveis = atual.sockets.map((s) => [s, weaponsForSocket(s.type)]).filter(([, ids]) => ids.length);
+  $('secaoArmas').hidden = !usaveis.length;
+  const chave = tipoAtual + ':' + usaveis.map(([s]) => s.name).join();
+  if (alvo.dataset.chave !== chave) {
+    alvo.dataset.chave = chave; alvo.innerHTML = '';
+    for (const [s, ids] of usaveis) {
+      const box = document.createElement('div'); box.className = 'arma'; box.dataset.encaixe = s.name;
+      box.innerHTML = `<div class="rot">${rotuloEncaixe(s.name)}</div><select><option value="">Nenhuma</option></select><input type="color" title="Cor principal"><input type="color" title="Cor do detalhe">`;
+      const [sel, c1, c2] = box.querySelectorAll('select,input');
+      for (const id of ids) sel.add(new Option(weaponDefinition(id).name, id));
+      sel.onchange = () => armar(s.name, sel.value ? { id: sel.value } : null);
+      const pintar = () => armar(s.name, { ...atual.config.weapons[s.name], color1: c1.value.slice(1).toUpperCase(), color2: c2.value.slice(1).toUpperCase() });
+      c1.onchange = c2.onchange = pintar;
+      alvo.appendChild(box);
+    }
+  }
+  for (const [s] of usaveis) {
+    const [sel, c1, c2] = alvo.querySelectorAll(`[data-encaixe="${s.name}"] select, [data-encaixe="${s.name}"] input`), w = atual.config.weapons?.[s.name];
+    sel.value = w ? w.id : '';
+    c1.disabled = c2.disabled = !w;
+    const padrao = (w && weaponDefinition(w.id).colors) || ['808080', '808080'];
+    c1.value = '#' + ((w && w.color1) || padrao[0]).toLowerCase(); c2.value = '#' + ((w && w.color2) || padrao[1]).toLowerCase();
+  }
 }
 
 // ---------- miniaturas ----------

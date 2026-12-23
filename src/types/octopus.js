@@ -15,6 +15,7 @@
 import * as THREE from 'three';
 import { mix, darken, hash } from 'guigo-voxel-engine';
 import { chainPose } from 'guigo-voxel-rig';
+import { withWeapons } from '../weapons.js';
 
 const VOXEL = 0.025;
 /** Desencontro (voxels) em x entre segmentos vizinhos; em y é EY por tentáculo e por paridade do segmento. */
@@ -115,12 +116,13 @@ export const OCTOPUS = {
   })),
   collision: {
     groups: {
-      manto: ['Manto'],
+      manto: ['Manto'], corpo: { only: ['Corpo'] },
       tentaculos: [...LETTERS].map((L) => 'Tentaculo' + L),
     },
     pairs: [['tentaculos', 'manto']],
+    weapons: ['manto', 'corpo'],
   },
-  clips: [{ name: 'base', create: octopusClips }],
+  clips: [{ name: 'base', create: withWeapons(octopusClips) }],
 };
 
 // ======================================================================================
@@ -261,25 +263,30 @@ function makeProbe(root) {
 }
 
 /** @param {import('guigo-voxel-rig').RigClipContext} ctx */
-function octopusClips({ clip, chains, m, cfg, root }) {
+function octopusClips({ clip, chains, m, cfg, root, weapons }) {
   const N = cfg.tentacles, lowest = makeProbe(root);
   const T = Array.from({ length: N }, (_, k) => {
     const th = m.theta[k];
-    return { k, theta: th, s: Math.sin(th * RAD), c: Math.cos(th * RAD), base: 'Base' + LETTERS[k], chain: chains['Tentaculo' + LETTERS[k]] };
+    return { k, theta: th, s: Math.sin(th * RAD), c: Math.cos(th * RAD), base: 'Base' + LETTERS[k], chain: chains['Tentaculo' + LETTERS[k]], armed: !!weapons['tentaculo' + (k + 1)], shield: weapons['tentaculo' + (k + 1)]?.archetype === 'shield' };
   });
   const front = [...T].sort((a, b) => Math.abs(a.theta) - Math.abs(b.theta) || a.k - b.k);
-  const attackers = N % 2 ? front.slice(0, 1) : front.slice(0, 2);
+  // armado, atacam os tentáculos com arma da frente e dos lados, aos pares, do meio para fora (um par logo depois do outro)
+  const blades = front.filter((tt) => tt.armed && !tt.shield && Math.abs(tt.theta) <= 100);   // o escudo fica em guarda
+  const attackers = blades.length ? blades : front.filter((tt) => !tt.shield).slice(0, N % 2 ? 1 : 2);
   const hasFins = cfg.fins;
 
   /**
    * Põe um tentáculo na pose: `pitch` (graus para cima) e `yaw` no osso de giro; `up(t, i, n)` curva cada junta para cima e
    * `side(t, i, n)` para o lado.
    */
-  const arm = (p, tt, pitch, yaw, up, side) => {
-    p[tt.base] = [-pitch, yaw, 0];
-    Object.assign(p, chainPose(tt.chain, (t, i, n) => [-up(t, i, n), side(t, i, n), 0]));
+  const arm = (p, tt, pitch, yaw, up, side, hold = tt.armed ? 1 : 0) => {
+    const calm = 1 - 0.75 * hold;   // em guarda, ele balança menos
+    p[tt.base] = [-pitch * calm, yaw * calm, 0];
+    // com arma: a base continua no chão e o resto se ergue com ela em guarda (`hold`: quanto)
+    const raise = (i, n) => (hold && i ? hold * HOLD / (n - 1) : 0);
+    Object.assign(p, chainPose(tt.chain, (t, i, n) => [-up(t, i, n) * calm - raise(i, n), side(t, i, n) * calm, 0]));
   };
-  const zero = () => 0;
+  const zero = () => 0, HOLD = 76;
   /** Compensação do giro do corpo (rx, rz, graus) nos tentáculos: eles seguem no chão mesmo com a cabeça inclinada. */
   const level = (tt, rx, rz) => rx * tt.c - rz * tt.s;
   const frame = (t, p, lift = 0, { z = 0, sink = 0 } = {}) => ({ t, y: -lowest(p, sink) + lift * VOXEL, z, p, sink });
@@ -326,8 +333,8 @@ function octopusClips({ clip, chains, m, cfg, root }) {
     fins(p, 28 * Math.sin(2 * w));
     for (const tt of T) {
       const wave = (s, i) => (4 + 10 * s) * Math.sin(w * 2 - 0.9 * i + tt.k);
-      if (bundle) arm(p, tt, 16 - 6 * c, -tt.theta * (0.62 + 0.33 * c), (s) => 3 * s * (1 - c), wave);
-      else arm(p, tt, -(88 - 30 * (1 - c)), 0, (s) => (1 - c) * 6 * s, wave);
+      if (bundle) arm(p, tt, 16 - 6 * c, -tt.theta * (0.62 + 0.33 * c), (s) => 3 * s * (1 - c), wave, 0);
+      else arm(p, tt, -(88 - 30 * (1 - c)), 0, (s) => (1 - c) * 6 * s, wave, 0);
     }
     return frame(t, p, 6 + 1.2 * c);
   }), true);
@@ -337,17 +344,22 @@ function octopusClips({ clip, chains, m, cfg, root }) {
   // pose é segurada por 4 quadros (a 60 por segundo) antes de recuperar.
   const aTA = 0.42, aWhip = 0.11, aLag = 0.05, attackDur = 1.2, n = m.n;
   const impact = aTA + aLag * (n - 1) / n + aWhip, aHold = impact + 0.07;
+  const pairOf = (tt) => (blades.length ? Math.floor(attackers.indexOf(tt) / 2) : 0), last = blades.length ? pairOf(attackers[attackers.length - 1]) : 0, aPair = 0.16;
   const reachLen = m.len.reduce((a, b) => a + b, 0), reachPitch = Math.asin(Math.min(0.75, 9 / reachLen)) / RAD;
-  const Attack = clip('Attack', attackDur, sample(attackDur, 60, (t) => {
-    const coil = sm(t / aTA), rec = sm((t - aHold) / (attackDur - aHold));
-    const strike = (i) => sm((t - aTA - aLag * i / n) / aWhip);
+  const Attack = clip('Attack', attackDur + aPair * last, sample(attackDur + aPair * last, 60, (t) => {
+    const coil = sm(t / aTA), rec = sm((t - aHold - aPair * last) / (attackDur - aHold));
+    const strike = (i, late = 0) => sm((t - late - aTA - aLag * i / n) / aWhip);
     const lunge = strike(0) * (1 - rec);
     const p = { Manto: [-10 * coil + 14 * lunge, 0, 0] };
     const bodyRx = -7 * coil * (1 - strike(0)) + 12 * lunge;
     p.Corpo = [bodyRx, 0, 0];
     fins(p, 12 * coil);
     for (const tt of T) {
-      if (attackers.includes(tt)) {
+      if (blades.includes(tt)) {   // golpe de cima para baixo: o tentáculo arma por cima e se estica com a lâmina na horizontal
+        const late = aPair * pairOf(tt), cocked = (i) => coil * (1 - strike(i, late)), ext = (i) => strike(i, late) * (1 - rec), rise = Math.min(58, 1.5 * reachPitch);
+        arm(p, tt, 26 * cocked(0) + rise * ext(0) + level(tt, bodyRx, 0) * (1 - ext(0)), -tt.theta * (Math.abs(tt.theta) > 30 ? 0.5 : 0) * ext(0),
+          (s, i) => (64 / n) * cocked(i) - (i ? rise / (n - 1) : 0) * ext(i), (s, i) => 5 * cocked(i) * Math.sin(i), Math.max(1 - coil, rec));
+      } else if (attackers.includes(tt)) {
         const cocked = (i) => (t < aTA ? coil : 1 - strike(i)), ext = (i) => strike(i) * (1 - rec);
         // esticado: a base sobe até a altura do alvo e as juntas ficam retas
         arm(p, tt, 48 * cocked(0) + reachPitch * ext(0) + level(tt, bodyRx, 0) * (1 - lunge), 0,
@@ -359,9 +371,10 @@ function octopusClips({ clip, chains, m, cfg, root }) {
     return frame(t, p, 0, { z: 4 * lunge * VOXEL });
   }), false);
   Attack.userData.impact = Number(impact.toFixed(4));
+  if (last) Attack.userData.impacts = Array.from({ length: last + 1 }, (_, j) => Number((impact + aPair * j).toFixed(4)));   // um por par
 
   // ---------------------------------------------------------------- Grab: envolve o alvo à frente e segura
-  const grabDur = 1.8, grabbers = front.slice(0, Math.min(4, Math.max(2, Math.floor(N / 2))));
+  const grabDur = 1.8, free = front.filter((tt) => !tt.armed), grabbers = (free.length > 1 ? free : front).slice(0, Math.min(4, Math.max(2, Math.floor(N / 2))));
   const wrapJoint = Math.min(62, 300 / (n * 0.65));
   const Grab = clip('Grab', grabDur, sample(grabDur, 30, (t) => {
     const reach = sm(t / 0.55), wrap = sm((t - 0.5) / 0.55), squeeze = t > 1.1 ? 1.5 * Math.sin((t - 1.1) * 7) * sm((t - 1.1) / 0.2) : 0;
@@ -399,7 +412,7 @@ function octopusClips({ clip, chains, m, cfg, root }) {
     for (const tt of T) {
       const r = hash(tt.k, 3, 5), sg = r < 0.5 ? 1 : -1, ph = hash(tt.k, 9, 1) * TAU;
       arm(p, tt, level(tt, rx, rz) + 3 * shudder, sg * (10 + 22 * r) * d,
-        (s) => -2 * d, (s, i) => sg * (8 + 20 * r) * d * (0.3 + 1.3 * s * s) + d * 9 * s * Math.sin(ph + 2.2 * t - 0.8 * i) * (1 - 0.6 * settle));
+        (s) => -2 * d, (s, i) => sg * (8 + 20 * r) * d * (0.3 + 1.3 * s * s) + d * 9 * s * Math.sin(ph + 2.2 * t - 0.8 * i) * (1 - 0.6 * settle), tt.armed ? 1 - d : 0);
     }
     return frame(t, p, 0, { sink });
   });

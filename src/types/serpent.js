@@ -16,6 +16,7 @@
 
 import { Euler, Quaternion } from 'three';
 import { mix, darken } from 'guigo-voxel-engine';
+import { withWeapons } from '../weapons.js';
 
 const VOXEL = 0.025;
 /** Desencontro (voxels) entre ossos vizinhos: invisível, mas tira as faces da junta do mesmo plano. */
@@ -364,8 +365,9 @@ export const SERPENT = {
   collision: {
     groups: { ...BODY_GROUPS, cabeca: ['Cabeca'] },
     pairs: bandPairs,
+    weapons: ['cabeca', 'corpo'],
   },
-  clips: [{ name: 'base', create: serpentClips }],
+  clips: [{ name: 'base', create: withWeapons(serpentClips) }],
 };
 function jawTop(m) { return m.jh - m.R0; }
 
@@ -464,7 +466,7 @@ function shapeOf(m) {
 const restRot = (m) => shapeOf(m).restRot;
 
 /** @param {import('guigo-voxel-rig').RigClipContext} ctx */
-function serpentClips({ clip, chains, has, m, cfg }) {
+function serpentClips({ clip, chains, has, m, cfg, weapons }) {
   const L = m.L, F = m.F;
   const { n, iR, iH, Rn, raised, along, sHead, parentOf, blank, raise, sway, limit, lowest, ground, guard, lim, restRot: rr } = shapeOf(m);
   const spine = [...chains.Cauda].reverse().concat('Corpo', chains.Frente, 'Cabeca');   // da ponta à cabeça
@@ -584,6 +586,40 @@ function serpentClips({ clip, chains, has, m, cfg }) {
   }, false), false);
   Attack.userData.impact = impact;
 
+  // ----- Attack com arma na boca: recolhe virada para o lado da lâmina e o bote vira um corte em arco -----
+  const Slash = () => {
+    const turned = (P, yaw, headYaw) => { for (let q = 0; q < n; q++) if (raised(q)) P.yaw[q] = yaw * along(q) ** 1.3 + (q === iH ? headYaw : 0); P.jaw = 0; P.tp = 0; return P; };
+    const wind = (k) => turned(pullPose(), -46 * k, -26 * k), hit = (yaw, headYaw) => turned(strikePose(), yaw, headYaw);
+    const keys = [
+      { t: 0, P: g0 }, { t: 0.45, P: wind(1), ease: 'inOut' }, { t: 0.6, P: wind(1.08), ease: 'linear' },
+      { t: 0.75, P: hit(24, 30), ease: 'in' }, { t: 0.83, P: hit(27, 33), ease: 'linear' }, { t: 0.98, P: hit(46, 48), ease: 'out' },
+      { t: atkD, P: g0, ease: 'inOut' },
+    ];
+    const c = clip('Attack', atkD, sample(atkD, 60, (u, t) => between(keys, t), false), false);
+    c.userData.impact = 0.75;
+    return c;
+  };
+
+  // ----- TailAttack (só com arma na cauda): a cauda recua para a direita, sai do chão e varre por trás até a frente -----
+  const TailLash = () => {
+    const dur = 1.5, hit = 0.78, T = iR;
+    /** Cauda erguida `up` graus, com o rumo aberto em `turn` graus da raiz à ponta (positivo = para a direita da serpente). */
+    const lash = (turn, up, body = 0) => {
+      const P = guard(0), k = (q) => (iR - q) / T;
+      for (let q = 0; q < iR; q++) { P.yaw[q] = turn * sstep(0.2, 0.85, k(q)) + body; P.elev[q] = -up * bump(k(q), 0, 0.36); }   // sobe junto do corpo, nivela e só então dobra
+      P.yaw[iR] += body;
+      return P;
+    };
+    const keys = [
+      { t: 0, P: g0 }, { t: 0.45, P: lash(48, 26, -8), ease: 'inOut' }, { t: 0.56, P: lash(52, 28, -9), ease: 'linear' },
+      { t: hit, P: lash(-145, 30, 14), ease: 'in' }, { t: hit + 0.08, P: lash(-150, 30, 14), ease: 'linear' }, { t: hit + 0.22, P: lash(-172, 30, 12), ease: 'out' }, { t: hit + 0.46, P: lash(-50, 28, 4), ease: 'inOut' },
+      { t: dur, P: g0, ease: 'inOut' },
+    ];
+    const c = clip('TailAttack', dur, sample(dur, 60, (u, t) => between(keys, t), false), false);
+    c.userData.impact = hit;
+    return c;
+  };
+
   // ----- Coil: enrola e fica em guarda (em laço) -----
   const Rc = clamp(Math.round(n * 0.31), 6, Math.min(Rn, F + 1));
   const coil = (() => {
@@ -658,5 +694,5 @@ function serpentClips({ clip, chains, has, m, cfg }) {
     return P;
   }, false), false);
 
-  return { Idle, Walk, Run, Attack, Coil, Hit, Death };
+  return { Idle, Walk, Run, Attack: weapons.boca ? Slash() : Attack, ...(weapons.cauda ? { TailAttack: TailLash() } : {}), Coil, Hit, Death };
 }

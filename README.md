@@ -248,6 +248,36 @@ Predefinições (`OCTOPUS_PRESETS`): `common` Polvo comum, `ringed` Polvo de an�
 
 **Encaixes** (`c.sockets`, para `mountWeapons`): `tentaculo1…8` (`tentacle`, na ponta de cada tentáculo que existe).
 
+## Armas
+
+Pede o `guigo-voxel-rig` 0.3.0, que traz as armas básicas. O combate é do jogo: o pacote prende a arma e anima.
+
+```js
+const c = createCreature('quadruped', { ...QUADRUPED_PRESETS.dog, weapons: { boca: { id: 'sword1H', color1: 'C8CED6' } } });
+equipWeapons(c, { boca: 'dagger', costas: 'bow' }, { mixer });   // troca em jogo; null desarma; a animação continua
+c.clips.Attack.userData.impact;                                   // instante do contato, em segundos
+```
+
+| encaixe | criaturas | aceita | ataque |
+|---|---|---|---|
+| `boca` | quadrúpede, dragão, serpente, ave | `sword1H` `sword2H` `axe2H` `spear` `staff` `dagger` `wand` | `Attack`: corte lateral |
+| `cauda` | quadrúpede, dragão, serpente | os mesmos | `TailAttack` (dragão; na serpente, só armada). O quadrúpede só segura |
+| `tentaculo1…N` | polvo | os mesmos e `shield` | `Attack`: os armados da frente, aos pares (`userData.impacts`) |
+| `garraD`, `garraE` | ave | `sword1H` `dagger` `wand` | `ClawAttack` |
+| `costas` | quadrúpede, dragão, ave | todos os dez | nenhum: arma guardada |
+
+As armas vão no JSON (`c.config.weapons`). Um id desconhecido vira a básica do arquétipo salvo, ou o encaixe fica vazio,
+com aviso. Armas do jogo (`registerWeapon`, do rig) usam as poses e os golpes do arquétipo; um arquétipo novo entra com
+`setArchetypePose(id, 'mouth', …)`. `weaponsForSocket('mouth')` lista as que servem.
+
+**Colisão**: cada arma é o grupo `arma_<encaixe>`, medido contra a cabeça, o tronco e o chão com a margem de até 1 voxel em
+quadros isolados (`validateAnimation(c, clip, { rules: c.collision }).weapons`). O jogo acrescenta pares, de novo depois
+de cada troca: `c.collision.registerPair('arma_boca', 'patasFrente', undefined, { weapon: true })`.
+
+Exemplo: [exemplos/cachorro-com-espada.html](exemplos/cachorro-com-espada.html). Prévias: `node ferramentas/previa-armas.mjs`.
+
+![Criaturas armadas em repouso](previas/armas/repouso.png)
+
 ## Um tipo novo
 
 Um tipo é uma definição de esqueleto do rig (veja "Esqueleto declarado por dados" no README dele): campos, ossos,
@@ -341,9 +371,5 @@ npm run previa         # prévia de uma criatura em PNG (opções no começo de 
 ```
 
 O navegador dos testes e dos prints é o chrome-headless-shell do Playwright (`CHROME_HEADLESS` aponta para outro).
-
-## Armas
-
-*(a ser preenchida: armas nas criaturas ainda estão em desenvolvimento.)*
 
 Licença: ainda não definida (`UNLICENSED`).

@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import {
   createCreature, createCreatureLOD, registerCreatureType, normalizeCreature, creatureType, CREATURE_TYPES,
   QUADRUPED_PRESETS, DRAGON_PRESETS, BIRD_PRESETS, SERPENT_PRESETS, OCTOPUS_PRESETS,
-  type Creature, type CreatureOptions, type CreatureWithLOD,
+  type Creature, type CreatureOptions, type CreatureWithLOD, equipWeapons, weaponsForSocket, SOCKET_ARCHETYPES,
 } from 'guigo-voxel-creature-creator';
 import { characterCache, chainPose, validateAnimation, mountWeapons, type Rig, type RigDefinition, type RigField, type RigSwapResult } from 'guigo-voxel-rig';
 import { Voxels, mix } from 'guigo-voxel-engine';
@@ -76,3 +76,8 @@ const cfg: Record<string, any> = normalizeCreature('quadruped', { tail: 99, inve
 console.log(rig.fields.n.max, r.changedClips, nivel, presas, certo, cfg.type, creatureType('quadruped').groups, Object.keys(CREATURE_TYPES), nomes.length, alturas, limites, padrao, avisos);
 // @ts-expect-error o tipo é obrigatório
 createCreature();
+// armas
+const troca = equipWeapons(cachorro, { boca: { id: 'sword1H', color1: 'C8CED6' }, costas: null }, { mixer });
+const lamina: THREE.Mesh | undefined = cachorro.weapons.boca;
+const ids: string[] = [...weaponsForSocket('mouth'), ...SOCKET_ARCHETYPES.claw];
+console.log(troca.changedClips, lamina, ids);

@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Prévia das armas</title>
+<!-- Aberta por ferramentas/previa-armas.mjs. Parâmetros: cenas (JSON: [{ tipo, preset, armas, clipe, t, giro, alto, rotulo, foco }]), colunas, rotulos.
+     Cada cena é um quadro; cenas seguidas da mesma criatura e do mesmo clipe usam o mesmo enquadramento. -->
+<script type="importmap">
+{ "imports": {
+  "three": "/node_modules/three/build/three.module.js",
+  "three/addons/": "/node_modules/three/examples/jsm/",
+  "guigo-voxel-engine": "/node_modules/guigo-voxel-engine/src/index.js",
+  "guigo-voxel-rig": "/node_modules/guigo-voxel-rig/src/index.js",
+  "guigo-voxel-rig/basic-weapons": "/node_modules/guigo-voxel-rig/src/basicWeapons.js"
+} }
+</script>
+<style>
+  body { margin: 0; background: #1d1f26; color: #e6e1d6; font: 15px system-ui, sans-serif; overflow: hidden; }
+  canvas { display: block; }
+  span { position: absolute; padding: 5px 9px; }
+</style>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import * as C from '/src/index.js';
+
+const PRESETS = { quadruped: C.QUADRUPED_PRESETS, dragon: C.DRAGON_PRESETS, serpent: C.SERPENT_PRESETS, octopus: C.OCTOPUS_PRESETS, bird: C.BIRD_PRESETS };
+const q = new URLSearchParams(location.search), W = innerWidth, H = innerHeight;
+const cena = new THREE.Scene(); cena.background = new THREE.Color('#2b2e38');
+cena.add(new THREE.HemisphereLight('#dfe8ff', '#6b6257', 1.7));
+const sol = new THREE.DirectionalLight('#fff4e0', 2.6); sol.position.set(-2.4, 5, 4); sol.castShadow = true;
+sol.shadow.mapSize.set(2048, 2048); Object.assign(sol.shadow.camera, { left: -3, right: 3, top: 3, bottom: -3 }); sol.shadow.normalBias = 0.01;
+cena.add(sol);
+const chao = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), new THREE.MeshStandardMaterial({ color: '#4a4f5c', roughness: 1 }));
+chao.rotation.x = -Math.PI / 2; chao.receiveShadow = true; cena.add(chao);
+const regua = new THREE.GridHelper(8, 32, '#6f7688', '#596072'); regua.position.y = 0.001; cena.add(regua);
+const render = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+render.setSize(W, H); render.shadowMap.enabled = true; render.setScissorTest(true); document.body.append(render.domElement);
+const rotulo = (x, y, t) => { const s = document.createElement('span'); s.textContent = t; s.style.left = x + 'px'; s.style.top = y + 'px'; document.body.append(s); };
+function pontos(raiz, lista = []) {
+  raiz.updateMatrixWorld(true);
+  raiz.traverse((o) => { if (o.isMesh) { if (!o.geometry.boundingBox) o.geometry.computeBoundingBox(); const b = o.geometry.boundingBox; for (let i = 0; i < 8; i++) lista.push(new THREE.Vector3(i & 1 ? b.min.x : b.max.x, i & 2 ? b.min.y : b.max.y, i & 4 ? b.min.z : b.max.z).applyMatrix4(o.matrixWorld)); } });
+  return lista;
+}
+function vista(lista, x, y, w, h, giro, alto = 0.28) {
+  const a = giro * Math.PI / 180, cam = new THREE.PerspectiveCamera(22, w / h, 0.1, 80), dir = new THREE.Vector3(Math.sin(a), alto, Math.cos(a)).normalize();
+  const ty = Math.tan(11 * Math.PI / 180), tx = ty * w / h, centro = new THREE.Box3().setFromPoints(lista).getCenter(new THREE.Vector3()), p = new THREE.Vector3();
+  let d = 10;
+  for (let volta = 0; volta < 4; volta++) {
+    cam.position.copy(centro).addScaledVector(dir, d); cam.lookAt(centro); cam.updateMatrixWorld(true);
+    let x0 = 9, x1 = -9, y0 = 9, y1 = -9;
+    for (const v of lista) { p.copy(v).applyMatrix4(cam.matrixWorldInverse); const k = -1 / p.z; x0 = Math.min(x0, p.x * k); x1 = Math.max(x1, p.x * k); y0 = Math.min(y0, p.y * k); y1 = Math.max(y1, p.y * k); }
+    centro.add(new THREE.Vector3((x0 + x1) / 2 * d, (y0 + y1) / 2 * d, 0).applyQuaternion(cam.quaternion));
+    d *= Math.max((x1 - x0) / 2 / tx, (y1 - y0) / 2 / ty) * 1.06;
+  }
+  cam.position.copy(centro).addScaledVector(dir, d); cam.lookAt(centro); cam.updateMatrixWorld(true);
+  render.setViewport(x, H - y - h, w, h); render.setScissor(x, H - y - h, w, h); render.render(cena, cam);
+}
+const cenas = JSON.parse(q.get('cenas')), cols = Number(q.get('colunas')), lin = Math.ceil(cenas.length / cols), w = Math.floor(W / cols), h = Math.floor(H / lin), rot = q.get('rotulos') === '1';
+let atual = null;
+for (const [i, s] of cenas.entries()) {
+  const chave = JSON.stringify([s.tipo, s.preset, s.armas, s.clipe]);
+  if (!atual || atual.chave !== chave) {
+    if (atual) { cena.remove(atual.c.group); atual.c.dispose(); }
+    const c = C.createCreature(s.tipo, { ...PRESETS[s.tipo][s.preset], weapons: s.armas });
+    cena.add(c.group); atual = { chave, c, caixa: [] };
+    const clip = c.clips[s.clipe], mixer = new THREE.AnimationMixer(c.group);
+    if (clip) {
+      const acao = mixer.clipAction(clip); acao.play();
+      if (clip.userData.loop === false) { acao.setLoop(THREE.LoopOnce); acao.clampWhenFinished = true; }
+      atual.ir = (t) => { acao.paused = false; acao.enabled = true; mixer.setTime(t); };   // LoopOnce: sem soltar a pausa a prévia sai congelada
+      for (let k = 0; k <= 24; k++) { atual.ir(k / 24 * clip.duration * 0.9999); pontos(c.group, atual.caixa); }
+    } else pontos(c.group, atual.caixa);
+  }
+  const clip = atual.c.clips[s.clipe], t = clip ? Math.min(s.t * clip.duration, clip.duration * 0.9999) : 0;
+  if (atual.ir) atual.ir(t);
+  const folga = rot ? 3 : 0;
+  vista(s.justo ? pontos(atual.c.group) : atual.caixa, (i % cols) * w, Math.floor(i / cols) * h, w - folga, h - folga, s.giro ?? 60, s.alto ?? 0.3);
+  if (rot) rotulo((i % cols) * w, Math.floor(i / cols) * h, s.rotulo || `${s.preset} ${s.clipe || ''} ${t.toFixed(2)} s`);
+}
+document.title = 'pronto';
+</script>
+</body>
+</html>

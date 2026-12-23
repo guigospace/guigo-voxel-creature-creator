@@ -23,6 +23,9 @@ try {
   await tipo('dragon', 'ice', 'Attack', 700); await nav.avaliar(`document.getElementById('boneco').click()`); await pausa(1600);
   await nav.print('previas/pagina/dragao.png');
   await nav.avaliar(`document.getElementById('boneco').click()`);
+  await tipo('octopus', 'common', 'Idle');
+  await nav.avaliar(`(() => { for (const [e, id] of [['tentaculo1', 'sword1H'], ['tentaculo2', 'axe2H'], ['tentaculo8', 'shield']]) { const s = document.querySelector('#armas [data-encaixe="' + e + '"] select'); s.value = id; s.dispatchEvent(new Event('change')); } document.getElementById('secaoArmas').open = true; document.getElementById('secaoArmas').scrollIntoView({ block: 'center' }); })()`);
+  await pausa(900); await nav.print('previas/pagina/armas.png');
   await nav.tamanho(390, 844, 2);
   await tipo('bird', 'eagle', 'Fly'); await nav.print('previas/pagina/estreita-ave.png');
   await nav.avaliar(`document.getElementById('painel').scrollTop = 520`); await pausa(300);

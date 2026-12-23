@@ -14,6 +14,7 @@
 
 import * as THREE from 'three';
 import { mix, darken, hash } from 'guigo-voxel-engine';
+import { withWeapons } from '../weapons.js';
 
 const VOXEL = 0.025;
 /** Desencontro (voxels) entre peças vizinhas de mesma largura: invisível, mas tira as laterais do mesmo plano. */
@@ -243,8 +244,8 @@ export const DRAGON = {
   ],
 
   sockets: ({ m }) => [
-    { name: 'boca', type: 'mouth', bone: 'Cabeca', position: [0, -headDrop(m), m.skullD - 3 + m.snoutL] },
-    { name: 'costas', type: 'back', bone: 'Corpo', position: [0, m.hh, 0] },
+    { name: 'boca', type: 'mouth', bone: 'Cabeca', position: [2 - m.snoutW, -headDrop(m), m.skullD - 3 + m.snoutL] },
+    { name: 'costas', type: 'back', bone: 'Corpo', position: [0, m.hh, m.tempo < 1 ? -5 : -2], rotation: [90, 0, 0] },
     { name: 'cauda', type: 'tail', bone: 'Cauda:last', position: [0, 0, -m.tailLen - m.tipLen] },
   ],
   collision: {
@@ -255,8 +256,9 @@ export const DRAGON = {
       asas: (mesh, path, segs) => segs.some((s) => /^AntebracoAsa[DE]$/.test(s)) && !segs.some((s) => /^Mao[DE]$/.test(s)),
     },
     pairs: [['cabeca', 'corpo'], ['cabeca', 'patasFrente'], ['cabeca', 'asas'], ['cabeca', 'cauda'], ['cauda', 'patasTras'], ['cauda', 'corpo'], ['cauda', 'asas'], ['patasFrente', 'patasTras']],
+    weapons: ['cabeca', 'corpo'],
   },
-  clips: [{ name: 'base', create: baseClips }],
+  clips: [{ name: 'base', create: withWeapons(baseClips) }],
 };
 
 /** Configurações prontas: `createCreature('dragon', DRAGON_PRESETS.fire)`. */
@@ -590,7 +592,7 @@ function solve(m, R, p) {
 }
 
 /** @param {import('guigo-voxel-rig').RigClipContext} ctx */
-function baseClips({ clip, m }) {
+function baseClips({ clip, m, weapons }) {
   const R = restPose(m), W = m.weight, s = m.hl / 14;                      // s: escala dos deslocamentos (1 = médio)
   /** Grava `pose(t)` a 30 quadros/s. */
   const bake = (name, duration, pose, loop = true, data = {}) => {
@@ -665,6 +667,20 @@ function baseClips({ clip, m }) {
       wing: m.wyvern ? null : wingAt(track([[0, 0], [wind, 0.2], [hit, 0.05, 'in'], [end, 0]])(t)),
     };
   }, false, { impact: bite.hit });
+
+  // ---------- corte com a arma na boca: a cabeça vai para o lado da lâmina e varre para a frente e para o outro lado ----------
+  const cut = { wind: 0.4 * K, hit: 0.4 * K + hold + 0.13 * (0.7 + 0.3 * K), end: 1.3 * K + 0.1 };
+  const Slash = () => bake('Attack', cut.end, (t) => {
+    const { wind, hit, end } = cut, go = wind + hold, stop = hit + 0.05 + 0.03 * K, thru = stop + 0.14 * K;
+    const seq = (v, a, b, c = b) => track([[0, v], [wind, a], [go, a], [hit, b, 'in'], [stop, b], [thru, c, 'out'], [end, v]])(t);
+    const yaw = track([[0, 0], [wind, -1], [go, -1.06, 'linear'], [hit, 1, 'in'], [stop, 1.06, 'linear'], [thru, 1.5, 'out'], [end, 0]]);
+    return {
+      body: seq([0, 0, 0], [0, -1.2 * s, -2.6 * s], [0, -1.5 * s, 3.6 * s]), turn: [seq(0, -4, 4), 5 * yaw(t), 0],
+      neck: seq(NECK.rest, coil(-92, -10), m.tempo < 1 ? [-50, -14] : [-40, -4]), neckYaw: (k) => (6 + 34 * k) * yaw(t - 0.03 * (1 - k)), head: seq([NECK.head, 0, 0], [0, -58, 10], [8, 58, -4], [6, 84, -8]),
+      tailLift: (k) => 12 * k * seq(0, 1, 0), tailYaw: (k) => -14 * k * yaw(t - 0.1 * k),
+      wing: m.wyvern ? null : wingAt(seq(0, 0.2, 0.06)),
+    };
+  }, false, { impact: cut.hit });
 
   // ---------- golpe de cauda: arma de um lado e varre para o outro ----------
   const lash = { wind: 0.45 * K, hit: 0.45 * K + hold + 0.17 * (0.6 + 0.4 * K), end: 1.35 * K + 0.1 };
@@ -741,7 +757,7 @@ function baseClips({ clip, m }) {
     };
   }, false);
 
-  const clips = { Idle, Walk, Run, Attack, TailAttack, Breath, Hit, Death };
+  const clips = { Idle, Walk, Run, Attack: weapons.boca ? Slash() : Attack, TailAttack, Breath, Hit, Death };
   // ---------- voar: bate as asas no lugar; a subida é meio dobrada ----------
   if (m.wings) {
     const T4 = 0.95 * (0.3 + 0.7 * K), down = 0.56;

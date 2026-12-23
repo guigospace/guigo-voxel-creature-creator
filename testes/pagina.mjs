@@ -49,7 +49,7 @@ try {
   ok('as miniaturas dos tipos e das predefinições aparecem');
 
   const rodapeOk = await $(`['aleatorio','voltar','salvar','carregar','imagem','glb'].every((i) => document.getElementById(i))`);
-  assert.ok(rodapeOk); assert.equal(await $(`document.getElementById('secaoArmas').hidden`), true, 'sem armas expostas, a seção fica escondida');
+  assert.ok(rodapeOk); assert.equal(await $(`document.getElementById('secaoArmas').hidden`), false, 'seção Armas');
 
   // ---------- 3. cada tipo: controles dos campos, predefinições e animações ----------
   for (const tipo of tipos) {
@@ -119,6 +119,22 @@ try {
   assert.equal(await $('criador.acao.getClip().name'), clipAntes);
   assert.ok(await $('criador.acao.time') !== 0 && await $('criador.acao.isRunning()'), 'a animação continua depois das trocas');
   ok('opção, liga/desliga, número e cor mudam a criatura e a animação continua (setPart)');
+
+  // ---------- armas: um seletor por encaixe, cores e desarmar ----------
+  const escolher = (encaixe, id) => $(`(() => { const s = document.querySelector('#armas [data-encaixe="${encaixe}"] select'); s.value = ${JSON.stringify(id)}; if (s.value !== ${JSON.stringify(id)}) throw new Error('sem a arma ${id}'); s.dispatchEvent(new Event('change')); return true; })()`);
+  for (const [tipo, encaixe, arma] of [['quadruped', 'boca', 'sword1H'], ['dragon', 'cauda', 'axe2H'], ['bird', 'garraD', 'dagger'], ['serpent', 'cauda', 'dagger'], ['octopus', 'tentaculo2', 'shield']]) {
+    await $(`criador.tipo === '${tipo}' || (document.querySelector('#tipos [data-tipo="${tipo}"]').click(), true)`);
+    await nav.esperar(`criador.tipo === '${tipo}'`);
+    await escolher(encaixe, arma);
+    assert.equal((await config()).weapons[encaixe].id, arma);
+    assert.ok(await $(`!!criador.criatura.weapons.${encaixe}`), tipo + ': malha da arma');
+    await $(`(() => { const c = document.querySelector('#armas [data-encaixe="${encaixe}"] input'); c.value = '#ff8800'; c.dispatchEvent(new Event('change')); })()`);
+    assert.equal((await config()).weapons[encaixe].color1, 'FF8800');
+    await escolher(encaixe, '');
+    assert.ok(!((await config()).weapons || {})[encaixe] && !(await $(`!!criador.criatura.weapons.${encaixe}`)), tipo + ': desarmado');
+  }
+  ok('Armas: cada tipo equipa, troca de cor e desarma');
+  await clicar('#tipos [data-tipo="quadruped"]'); await nav.esperar(`criador.tipo === 'quadruped'`);
 
   // nome
   await $(`(() => { const i = document.getElementById('name'); i.value = 'Teste Peludo'; i.dispatchEvent(new Event('input')); })()`);

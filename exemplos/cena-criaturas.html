@@ -1127,6 +1127,8 @@ const darkenHex = (h) => { const n = parseInt(h, 16); const f = (c) => Math.roun
  * @property {MountAxes} mount eixos da arma no sistema do encaixe (do lado `side`)
  * @property {'right' | 'left'} [side] lado para o qual `mount` foi escrito (no outro, espelha em X). Padrão: o lado
  *   de `hands` do arquétipo ('left' se hands = 'left', senão 'right')
+ * @property {Vec3} [offset] deslocamento da arma em voxels, no sistema do encaixe (padrão 0): a pegada fica nesse ponto
+ *   em vez da origem do encaixe. Ex.: nas costas, para a ponta do cabo ficar no encaixe. Espelhado em X no outro lado
  */
 
 /**
@@ -1261,6 +1263,7 @@ function validateArchetype(a) {
   if (!a.sockets || typeof a.sockets !== 'object' || !Object.keys(a.sockets).length) errors.push('sem poses de encaixe (sockets: { tipo: { mount } })');
   else for (const [type, pose] of Object.entries(a.sockets)) {
     if (!pose || !isMount(pose.mount)) errors.push(`pose "${type}": mount inválido (eixos x, y, z unitários e perpendiculares, z = x × y)`);
+    if (pose && pose.offset !== undefined && !isVec3(pose.offset)) errors.push(`pose "${type}": deslocamento (offset) inválido`);
     if (pose && pose.side !== undefined && pose.side !== 'right' && pose.side !== 'left') errors.push(`pose "${type}": lado deve ser 'right' ou 'left'`);
   }
   if (!isBox(a.grip)) errors.push('pegada (grip) inválida');
@@ -1302,6 +1305,7 @@ function setArchetypePose(id, type, pose) {
   const a = ARCHETYPES[id];
   if (!a) throw new Error(`arquétipo inexistente: "${id}"`);
   if (pose && !isMount(pose.mount)) throw new Error(`pose "${type}" de ${id}: mount inválido (eixos x, y, z unitários e perpendiculares, z = x × y)`);
+  if (pose && pose.offset !== undefined && !isVec3(pose.offset)) throw new Error(`pose "${type}" de ${id}: deslocamento (offset) inválido`);
   a.sockets = { ...a.sockets };
   if (pose) a.sockets[type] = pose; else delete a.sockets[type];
   if (type === 'hand') a.mount = pose ? pose.mount : undefined;
@@ -1337,6 +1341,20 @@ function mountForSide(a, side, type = 'hand') {
   const S = (v) => /** @type {Vec3} */ ([-v[0], v[1], v[2]]);
   const nx = S(x);
   return { x: /** @type {Vec3} */ ([-nx[0], -nx[1], -nx[2]]), y: S(y), z: S(z) };
+}
+
+/**
+ * Deslocamento (voxels, no sistema do encaixe) da pegada da arma para um lado: o `offset` da pose, espelhado em X no
+ * lado oposto ao dela.
+ * @param {Archetype} a
+ * @param {'right' | 'left'} side
+ * @param {string} [type] tipo de encaixe (padrão 'hand')
+ * @returns {Vec3}
+ */
+function mountOffset(a, side, type = 'hand') {
+  const pose = a.sockets && a.sockets[type], [x, y, z] = (pose && pose.offset) || [0, 0, 0];
+  const own = (pose && pose.side) || (a.hands === 'left' ? 'left' : 'right');
+  return [side === own ? x : -x, y, z];
 }
 
 // sockets.js — encaixes nomeados: lugares de um esqueleto onde se prende algo (arma, carga, enfeite).
@@ -1664,6 +1682,54 @@ function mountQuaternion(a, side, type = 'hand') {
   return new THREE.Quaternion().setFromRotationMatrix(m);
 }
 
+/** Cor RRGGBB válida (com ou sem #), em maiúsculas; senão null. */
+const weaponColor = (v) => (typeof v === 'string' && /^#?[0-9a-f]{6}$/i.test(v) ? v.replace('#', '').toUpperCase() : null);
+
+/**
+ * Arma de um encaixe na configuração (JSON). `archetype` é gravado por normalizeSocketWeapons: se a arma não estiver
+ * registrada ao reabrir, vale a básica do arquétipo.
+ * @typedef {SocketItem & { archetype?: string }} SocketWeapon
+ */
+
+/**
+ * Completa e corrige o campo `weapons` de uma configuração: `{ encaixe: { id, archetype, color1, color2, seed } | id | null }`.
+ * Arma não registrada vira a básica do arquétipo salvo (ou do id, se ele for o de um arquétipo); sem ela, o encaixe fica
+ * vazio. Também ficam vazios os encaixes que não existem e os que não aceitam o arquétipo. Tudo com aviso.
+ * @param {Record<string, SocketWeapon | string | null | undefined> | null | undefined} weapons
+ * @param {readonly SocketDefinition[]} sockets encaixes do personagem
+ * @param {string[]} [warnings] se dado, recebe os avisos (senão eles vão para console.warn)
+ * @returns {Record<string, SocketWeapon & { archetype: string }>} na ordem dos encaixes, só os ocupados
+ */
+function normalizeSocketWeapons(weapons, sockets, warnings) {
+  const warn = (m) => (warnings ? warnings.push(m) : console.warn('[armas] ' + m));
+  if (!weapons) return {};
+  if (typeof weapons !== 'object' || Array.isArray(weapons)) { warn('weapons deve ser { encaixe: { id } }: ignorado'); return {}; }
+  const lost = Object.keys(weapons).filter((n) => weapons[n] && !sockets.some((s) => s.name === n));
+  if (lost.length) warn(`encaixe inexistente: ${lost.join(', ')} (há: ${sockets.map((s) => s.name).join(', ') || 'nenhum'}); sem arma`);
+  const out = {};
+  for (const socket of sockets) {
+    const raw = Object.prototype.hasOwnProperty.call(weapons, socket.name) ? weapons[socket.name] : null;
+    if (!raw) continue;
+    const it = typeof raw === 'string' ? { id: raw } : raw;
+    let def = typeof it.id === 'string' ? WEAPONS.get(it.id) : undefined;
+    if (!def) {
+      const arch = it.archetype || it.id;
+      def = basicWeapon(arch);
+      if (!def) { warn(`arma "${it.id}" não registrada e arquétipo "${it.archetype || '?'}" sem arma básica: ${socket.name} sem arma`); continue; }
+      warn(`arma "${it.id}" não registrada: usando a básica "${def.id}" (${def.archetype}) em ${socket.name}`);
+    }
+    if (!canMount(ARCHETYPES[def.archetype], socket.type)) { warn(`${def.id} (${def.archetype}) não vai no encaixe ${socket.name} (${socket.type}): sem arma`); continue; }
+    const w = out[socket.name] = /** @type {any} */ ({ id: def.id, archetype: def.archetype });
+    for (const k of ['color1', 'color2']) {
+      if (!it[k]) continue;   // vazio = cor padrão da arma
+      const c = weaponColor(it[k]);
+      if (c) w[k] = c; else warn(`${socket.name}, ${k} = ${JSON.stringify(it[k])}: não é uma cor (use RRGGBB)`);
+    }
+    if (Number.isFinite(it.seed)) w.seed = it.seed;
+  }
+  return out;
+}
+
 /** @type {WeakMap<THREE.Object3D, Record<string, THREE.Object3D>>} nós de encaixe guardados, por personagem */
 const SPARE_NODES = new WeakMap();
 
@@ -1722,11 +1788,339 @@ function mountWeapons(group, sockets, items = {}, { bake = 0, warnings } = {}) {
     node.quaternion.copy(socketQuaternion(socket)); node.scale.set(1, 1, 1);
     node.position.copy(socketPosition(socket, bone));
     mesh.quaternion.copy(mountQuaternion(a, side, socket.type));
+    mesh.position.fromArray(mountOffset(a, side, socket.type)).multiplyScalar(S);
     mesh.userData.side = side;
     node.add(mesh); bone.add(node);
     out[socket.name] = mesh;
   }
   return out;
+}
+
+const { BASIC_WEAPONS, registerBasicWeapons } = (() => {   // node_modules/guigo-voxel-rig/src/basicWeapons.js: escopo próprio
+// basicWeapons.js — as 10 armas básicas, uma por arquétipo (o id da básica é o id do arquétipo).
+//
+//   import 'guigo-voxel-rig/basic-weapons';   // registra as que faltam; o módulo principal do rig não as importa
+//
+// Desenhadas em voxels no sistema de encaixe (veja archetypes.js), cada uma dentro do envelope do seu arquétipo.
+// color1 = metal / lâmina / madeira principal; color2 = detalhe / empunhadura. São os mesmos voxels do criador de
+// personagens (testes/basicas.mjs confere): registrar as dele e estas no mesmo projeto dá na mesma arma.
+
+
+const lighten = (c, t = 0.35) => mix(c, 'FFFFFF', t);
+const GOLD = 'C9A227';
+
+// empunhadura enrolada (faixas alternadas) ao longo de y0..y1, seção 2×2
+function handle(V, y0, y1, c, bands = true) {
+  V.box(-1, y0, -1, 1, y1, 1, (x, y) => (bands && (y & 1) ? darken(c, 0.78) : c));
+}
+// lâmina reta de y0 a y1, largura 2·m (em z), 2 de espessura; fio claro, sulco central escuro
+function blade(V, y0, y1, m, c, fuller = true) {
+  V.box(-1, y0, -m, 1, y1, m, (x, y, z) => {
+    if (z === -m || z === m - 1) return lighten(c, 0.38);
+    if (fuller && y < y1 - 3 && m > 1 && (z === -1 || z === 0) && x === 0) return darken(c, 0.82);
+    return c;
+  });
+}
+// ponta afinando: a cada `step` voxels, a largura cai 1
+function tip(V, y0, m, c, step = 2) {
+  let y = y0;
+  for (let w = m; w > 0; w--) { V.box(-1, y, -w, 1, y + step, w, (x, yy, z) => (z === -w || z === w - 1 ? lighten(c, 0.38) : c)); y += step; }
+  return y;
+}
+
+/** @type {import('./weapons.js').WeaponDefinition[]} */
+const BASIC_WEAPONS = [
+  {
+    id: 'sword1H', archetype: 'sword1H', name: 'Espada', colors: ['C8CED6', '6B4423'],
+    build({ color1, color2 }) {
+      const V = new Voxels();
+      V.box(-1, -4, -2, 1, -2, 2, (x, y, z) => (y === -4 && Math.abs(z + 0.5) > 1 ? null : darken(color1, 0.7)));   // pomo
+      handle(V, -2, 2, color2);
+      V.box(-1, 2, -3, 1, 3, 3, (x, y, z) => (Math.abs(z + 0.5) > 2 ? lighten(darken(color1, 0.75), 0.2) : darken(color1, 0.75)));   // guarda
+      blade(V, 3, 21, 2, color1);
+      tip(V, 21, 2, color1, 2);
+      return { voxels: V };
+    },
+  },
+  {
+    id: 'sword2H', archetype: 'sword2H', name: 'Montante', colors: ['B9C1CA', '3A2A2A'],
+    build({ color1, color2 }) {
+      const V = new Voxels();
+      V.box(-1, -7, -2, 1, -5, 2, (x, y, z) => (y === -7 && Math.abs(z + 0.5) > 1 ? null : GOLD));   // pomo
+      handle(V, -5, 2, color2);
+      V.box(-1, 2, -4, 1, 4, 4, (x, y, z) => (y === 3 && Math.abs(z + 0.5) < 2.5 ? null : (Math.abs(z + 0.5) > 2.5 ? lighten(GOLD, 0.2) : GOLD)));   // guarda
+      V.box(-1, 3, -1, 1, 4, 1, GOLD);
+      V.box(-1, 4, -1, 1, 7, 1, darken(color1, 0.85));   // ricasso
+      blade(V, 7, 33, 2, color1);
+      tip(V, 33, 2, color1, 3);
+      return { voxels: V };
+    },
+  },
+  {
+    id: 'shield', archetype: 'shield', name: 'Escudo redondo', colors: ['8B5A2B', 'B9C1CA'],
+    build({ color1, color2 }) {
+      const V = new Voxels();
+      // tábua redonda (face em +Z) com aro e cravos de metal
+      for (let x = -9; x < 9; x++) for (let y = -9; y < 9; y++) {
+        const r = Math.hypot(x + 0.5, y + 0.5);
+        if (r > 8.6) continue;
+        const rim = r > 7.3, stud = !rim && r > 6 && hash(Math.round(Math.atan2(y + 0.5, x + 0.5) * 2.5), 7) > 0.6 && Math.abs(r - 6.6) < 0.5;
+        const plank = darken(color1, ((x + 9) >> 2) & 1 ? 0.86 : 1);
+        V.set(x, y, 3, rim ? darken(color2, 0.8) : plank);
+        V.set(x, y, 4, rim ? color2 : stud ? lighten(color2, 0.3) : (Math.abs(x + 0.5) < 1 || Math.abs(y + 0.5) < 1) && r < 6 ? darken(color1, 0.7) : plank);
+      }
+      V.ellipsoid(0, 0, 5, 2.6, 2.6, 1.6, (x, y, z) => (z >= 6 ? lighten(color2, 0.3) : color2));   // umbo
+      for (const k of [...V.cells.keys()]) { const e = V.cells.get(k); if (e.z >= 7 || e.z < 3) V.cells.delete(k); }
+      // alça (atravessa o punho) e suportes até a tábua
+      V.box(-1, -3, -1, 1, 3, 1, (x, y) => (y & 1 ? darken('6B4423', 0.8) : '6B4423'));
+      V.box(-1, -3, 1, 1, -2, 3, darken(color2, 0.7)); V.box(-1, 2, 1, 1, 3, 3, darken(color2, 0.7));
+      return { voxels: V };
+    },
+  },
+  {
+    id: 'spear', archetype: 'spear', name: 'Lança', colors: ['9AA3AD', '7A5230'],
+    build({ color1, color2 }) {
+      const V = new Voxels();
+      V.box(-1, -14, -1, 1, -12, 1, darken(color1, 0.7));   // ponteira
+      V.box(-1, -12, -1, 1, 30, 1, (x, y, z) => (y >= -2 && y < 2 ? ((y & 1) ? darken(color2, 0.6) : darken(color2, 0.75)) : darken(color2, 0.95 + 0.1 * hash(x, y >> 2, z))));
+      V.box(-1, 28, -2, 1, 29, 2, GOLD);   // anel
+      V.box(-1, 30, -1, 1, 32, 1, darken(color1, 0.75));   // alvado
+      const profile = [2, 3, 3, 2, 2, 1, 1, 1];
+      profile.forEach((w, i) => V.box(-1, 32 + i, -w, 1, 33 + i, w, (x, y, z) => (z === -w || z === w - 1 ? lighten(color1, 0.4) : color1)));
+      return { voxels: V };
+    },
+  },
+  {
+    id: 'axe2H', archetype: 'axe2H', name: 'Machado de guerra', colors: ['A9B0B8', '6B4423'],
+    build({ color1, color2 }) {
+      const V = new Voxels();
+      V.box(-1, -6, -1, 1, -5, 1, darken(color1, 0.7));
+      V.box(-1, -5, -1, 1, 21, 1, (x, y) => (y >= -5 && y < 2 ? ((y & 1) ? darken(color2, 0.6) : darken(color2, 0.75)) : color2));
+      V.box(-1, 14, -2, 1, 22, 2, darken(color1, 0.8));   // olho
+      V.box(-1, 21, -1, 1, 23, 1, darken(color1, 0.7));   // topo
+      // lâmina em cunha (abre para a frente, +Z), com fio claro
+      for (let z = 2; z < 9; z++) {
+        const h = 2.5 + (z - 2) * 0.6;
+        for (let y = Math.round(18 - h); y < Math.round(18 + h); y++) V.box(-1, y, z, 1, y + 1, z + 1, z >= 7 ? lighten(color1, 0.4) : color1);
+      }
+      // esporão atrás
+      V.box(-1, 16, -4, 1, 20, -2, darken(color1, 0.85)); V.box(-1, 17, -4, 1, 19, -3, null);
+      for (const k of [...V.cells.keys()]) { const e = V.cells.get(k); if (e.z === -4 && (e.y < 17 || e.y > 18)) V.cells.delete(k); }
+      return { voxels: V };
+    },
+  },
+  {
+    id: 'bow', archetype: 'bow', name: 'Arco curto', colors: ['8B5A2B', '3A2A1A'],
+    build({ color1, color2 }) {
+      const V = new Voxels();
+      const pts = [[0, 2, 0], [0, 7, 1], [0, 12, 0.6], [0, 15.5, -1.8], [0, 17.5, -4.6]];
+      V.curve(pts, 1.05, 0.55, (x, y, z) => darken(color1, 0.9 + 0.12 * hash(y, z, 3)));
+      V.curve(pts.map(([x, y, z]) => [x, -y, z]), 1.05, 0.55, (x, y, z) => darken(color1, 0.9 + 0.12 * hash(y, z, 3)));
+      handle(V, -3, 3, color2);
+      for (const s of [1, -1]) V.box(-1, s > 0 ? 16 : -18, -6, 1, s > 0 ? 18 : -16, -4, darken(color2, 0.9));   // pontas (onde a corda prende)
+      for (const k of [...V.cells.keys()]) { const e = V.cells.get(k); if (e.x < -2 || e.x > 1 || e.z < -6 || e.z > 2 || e.y < -19 || e.y > 18) V.cells.delete(k); }
+      return { voxels: V };
+    },
+  },
+  {
+    id: 'crossbow', archetype: 'crossbow', name: 'Besta', colors: ['6B4423', '7D8691'],
+    build({ color1, color2 }) {
+      const V = new Voxels();
+      V.box(-1, -1, -2, 1, 1, 1, darken(color1, 0.8));                 // empunhadura (vertical, atravessa o punho)
+      V.box(-1, -2, 1, 1, 15, 3, (x, y) => (y < 0 ? darken(color1, 0.85) : color1));   // coronha e trilho
+      V.box(-1, 3, -1, 1, 8, 1, darken(color1, 0.8));                  // pega da frente (pegada secundária)
+      V.box(-1, -1, -3, 1, 0, -2, color2);                                // gatilho
+      // arco da besta (prod), com as pontas para trás
+      for (let x = -6; x < 6; x++) { const ax = Math.abs(x + 0.5), y = 14 - (ax > 3 ? 1 : 0) - (ax > 5 ? 1 : 0); V.box(x, y, 1, x + 1, y + 1, 3, ax > 5 ? darken(color2, 0.7) : color2); }
+      // corda: das pontas até a trava
+      for (const s of [-1, 1]) V.line(s * 5.5, 12.5, 2.5, s * 1, 5.5, 2.5, 0.2, 0.2, 'E8E2D0');
+      V.box(-1, 4, 3, 1, 6, 4, color2);   // trava
+      V.box(0, 6, 3, 1, 16, 4, '8B5A2B'); V.set(0, 16, 3, lighten(color2, 0.3)); V.set(0, 17, 3, lighten(color2, 0.3));   // virote
+      for (const k of [...V.cells.keys()]) { const e = V.cells.get(k); if (e.z < -3 || e.z > 3) V.cells.delete(k); }
+      return { voxels: V };
+    },
+  },
+  {
+    id: 'staff', archetype: 'staff', name: 'Cajado', colors: ['7A5230', '5FD4E8'],
+    build({ color1, color2 }) {
+      const V = new Voxels();
+      V.box(-1, -16, -1, 1, -15, 1, darken(color1, 0.6));
+      V.box(-1, -15, -1, 1, 24, 1, (x, y, z) => (y >= -2 && y < 2 ? darken(color1, (y & 1) ? 0.6 : 0.72) : darken(color1, 0.9 + 0.15 * hash(x, y >> 1, z, 5))));
+      V.box(-2, 23, -2, 2, 25, 2, darken(color1, 0.8));   // copa
+      for (const [x, z] of [[-2, -2], [1, -2], [-2, 1], [1, 1]]) V.box(x, 25, z, x + 1, 29, z + 1, (xx, y) => (y === 28 ? darken(color1, 0.7) : darken(color1, 0.85)));   // garras
+      V.box(-1, 25, -1, 1, 29, 1, (x, y, z) => (y === 25 || y === 28 ? color2 : lighten(color2, 0.45)), true);   // gema (brilho)
+      return { voxels: V };
+    },
+  },
+  {
+    id: 'dagger', archetype: 'dagger', name: 'Adaga', colors: ['D0D6DC', '5A3A22'],
+    build({ color1, color2 }) {
+      const V = new Voxels();
+      V.box(-1, -3, -1, 1, -2, 1, GOLD);
+      handle(V, -2, 2, color2);
+      V.box(-1, 2, -3, 1, 3, 3, (x, y, z) => (Math.abs(z + 0.5) > 2 ? lighten(GOLD, 0.2) : GOLD));
+      blade(V, 3, 10, 1, color1, false);
+      V.box(-1, 10, -1, 1, 12, 0, lighten(color1, 0.38)); V.box(-1, 10, 0, 1, 11, 1, color1); V.set(0, 12, -1, lighten(color1, 0.38));
+      return { voxels: V };
+    },
+  },
+  {
+    id: 'wand', archetype: 'wand', name: 'Varinha', colors: ['5A3A22', 'E8D06A'],
+    build({ color1, color2 }) {
+      const V = new Voxels();
+      V.box(-1, -4, -1, 1, -3, 1, color2);
+      V.box(-1, -3, -1, 1, 3, 1, (x, y) => (y === 2 ? color2 : (y & 1) ? darken(color1, 0.8) : color1));
+      V.box(-1, 3, -1, 0, 13, 0, (x, y) => darken(color1, 1.1 - y * 0.02));   // haste fina
+      V.box(-1, 13, -1, 1, 15, 1, (x, y, z) => (x + y + z) & 1 ? color2 : lighten(color2, 0.5), true);   // ponta (brilho)
+      V.set(-1, 15, -1, lighten(color2, 0.6), true);
+      return { voxels: V };
+    },
+  },
+];
+
+/**
+ * Registra as armas básicas que ainda não estão registradas (importar o módulo já faz isso). Uma arma de mesmo id já
+ * registrada (por outro pacote com as mesmas básicas, ou uma versão do jogo) fica como está.
+ */
+function registerBasicWeapons() {
+  for (const def of BASIC_WEAPONS) if (!weaponDefinition(def.id)) registerWeapon(def);
+}
+registerBasicWeapons();
+return { BASIC_WEAPONS, registerBasicWeapons };
+})();
+
+// weaponDepth.js — quanto uma arma entra no corpo ou no chão, com a margem das armas: até 1 voxel de profundidade, em
+// quadros isolados. É a mesma regra do criador de personagens, para qualquer esqueleto de voxels.
+//
+//  - Profundidade: distância de um ponto da superfície da arma, dentro de uma parte, até a superfície mais próxima dela.
+//    No chão, quanto o ponto mais baixo da arma está abaixo de y = 0.
+//  - Contato: mais de 1/20 de voxel de profundidade (menos que isso é encostar).
+//  - Fora da margem: mais de 1 voxel em qualquer quadro; ou contato por mais de 0,1 s seguido, ou na pose em que um clipe
+//    sem laço para.
+//
+// Os pares vêm das regras de colisão: `regras.registerPair('arma_boca', 'corpo', undefined, { weapon: true })`. É
+// validateAnimation que toca o clipe e aplica a regra (resultado em `weapons`; problemas do tipo 'weapon').
+
+
+/** Margem das armas: profundidade máxima e de contato (metros) e duração máxima do contato (segundos). */
+const WEAPON_MARGIN = Object.freeze({ depth: S, contact: S / 20, time: 0.1 });
+
+/**
+ * Resultado de um par de arma num clipe.
+ * @typedef {object} WeaponDepth
+ * @property {number} depth maior profundidade (metros)
+ * @property {number} frame quadro dela
+ * @property {number} time segundos
+ * @property {number} longest maior contato seguido (segundos)
+ * @property {number} from quadro em que ele começa
+ * @property {boolean} deep passou de 1 voxel
+ * @property {boolean} lasting contato que não é isolado
+ * @property {boolean} ok dentro da margem
+ */
+
+const SOLIDS = new WeakMap();
+/** Células ocupadas de uma malha de voxels: em cada coluna ao longo de z, as faces de normal ±z abrem e fecham o sólido. */
+function voxelSolid(geometry) {
+  let r = SOLIDS.get(geometry);
+  if (r) return r;
+  const p = geometry.getAttribute('position').array, nor = geometry.getAttribute('normal').array, columns = new Map();
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < p.length; i++) { const v = Math.round(p[i] / S); if (v < lo[i % 3]) lo[i % 3] = v; if (v > hi[i % 3]) hi[i % 3] = v; }
+  for (let i = 0; i < p.length; i += 12) {   // quatro vértices por face
+    if (Math.abs(nor[i + 2]) < 0.5) continue;
+    const xs = [0, 3, 6, 9].map((k) => Math.round(p[i + k] / S)), ys = [1, 4, 7, 10].map((k) => Math.round(p[i + k] / S)), z = Math.round(p[i + 2] / S);
+    for (let x = Math.min(...xs); x < Math.max(...xs); x++) for (let y = Math.min(...ys); y < Math.max(...ys); y++) {
+      const k = x + ',' + y; if (!columns.has(k)) columns.set(k, []); columns.get(k).push(z);
+    }
+  }
+  const o = lo.map((v) => v - 1), dim = hi.map((v, k) => v + 1 - o[k]), cells = new Uint8Array(dim[0] * dim[1] * dim[2]);
+  for (const [k, zs] of columns) {
+    const [x, y] = k.split(',').map(Number); zs.sort((a, b) => a - b);
+    for (let n = 0; n + 1 < zs.length; n += 2) for (let z = zs[n]; z < zs[n + 1]; z++) cells[((x - o[0]) * dim[1] + y - o[1]) * dim[2] + z - o[2]] = 1;
+  }
+  SOLIDS.set(geometry, r = { o, dim, cells, min: lo, max: hi });
+  return r;
+}
+/** Distância (voxels) de um ponto dentro do sólido até a célula vazia mais próxima; 0 fora dele. */
+function depthIn({ o, dim, cells }, x, y, z) {
+  const px = x - o[0], py = y - o[1], pz = z - o[2], i = Math.floor(px), j = Math.floor(py), k = Math.floor(pz);
+  const full = (a, b, c) => a >= 0 && b >= 0 && c >= 0 && a < dim[0] && b < dim[1] && c < dim[2] && cells[(a * dim[1] + b) * dim[2] + c] === 1;
+  if (!full(i, j, k)) return 0;
+  let best = Infinity;
+  for (let r = 1; (r - 1) ** 2 < best; r++) for (let a = -r; a <= r; a++) for (let b = -r; b <= r; b++) for (let c = -r; c <= r; c++) {
+    if (Math.max(Math.abs(a), Math.abs(b), Math.abs(c)) !== r || full(i + a, j + b, k + c)) continue;
+    const dx = Math.max(i + a - px, 0, px - i - a - 1), dy = Math.max(j + b - py, 0, py - j - b - 1), dz = Math.max(k + c - pz, 0, pz - k - c - 1);
+    best = Math.min(best, dx * dx + dy * dy + dz * dz);
+  }
+  return Math.sqrt(best);
+}
+
+/**
+ * Prepara a medição das armas de um personagem. `pose()` devolve a profundidade (metros; 0 = fora) de cada par com
+ * `weapon: true` das regras na pose atual, com as matrizes em dia.
+ * @param {{ group: THREE.Object3D }} character
+ * @param {Pick<import('./validation.js').CollisionRules, 'groups' | 'pairs'>} rules
+ * @returns {{ labels: string[], pose: () => Record<string, number> }}
+ */
+function weaponDepthMeter(character, rules) {
+  const root = character.group, all = [...meshesOf(root)].filter((m) => !(/** @type {any} */ (m).isSkinnedMesh));
+  const meshes = (name) => { const g = rules.groups.get(name); return g ? all.filter((m) => { const p = pathOf(m, root); return g(m, p, p.split('/')); }) : []; };
+  const pairs = rules.pairs.filter((x) => x.weapon).map((x) => ({ label: x.label, ground: x.b === 'chao' && !rules.groups.has('chao'), weapons: meshes(x.a), body: meshes(x.b) }))
+    .filter((x) => x.weapons.length && (x.ground || x.body.length));
+  const inv = new THREE.Matrix4(), M = new THREE.Matrix4(), box = new THREE.Box3();
+  return {
+    labels: pairs.map((x) => x.label),
+    pose() {
+      const out = {};
+      for (const { label, ground, weapons, body } of pairs) {
+        let best = 0;
+        for (const w of weapons) {
+          if (!shown(w, root)) continue;
+          const p = surfaceSamples(w);
+          if (ground) {
+            const e = w.matrixWorld.elements;
+            for (let i = 0; i < p.length; i += 3) best = Math.max(best, -(e[1] * p[i] + e[5] * p[i + 1] + e[9] * p[i + 2] + e[13]));
+            continue;
+          }
+          if (!w.geometry.boundingBox) w.geometry.computeBoundingBox();
+          for (const b of body) {
+            const s = voxelSolid(b.geometry), e = M.multiplyMatrices(inv.copy(b.matrixWorld).invert(), w.matrixWorld).elements;
+            box.copy(w.geometry.boundingBox).applyMatrix4(M);
+            if (box.min.x >= s.max[0] * S || box.max.x <= s.min[0] * S || box.min.y >= s.max[1] * S || box.max.y <= s.min[1] * S || box.min.z >= s.max[2] * S || box.max.z <= s.min[2] * S) continue;
+            for (let i = 0; i < p.length; i += 3) {
+              const x = (e[0] * p[i] + e[4] * p[i + 1] + e[8] * p[i + 2] + e[12]) / S, y = (e[1] * p[i] + e[5] * p[i + 1] + e[9] * p[i + 2] + e[13]) / S, z = (e[2] * p[i] + e[6] * p[i + 1] + e[10] * p[i + 2] + e[14]) / S;
+              if (x <= s.min[0] || x >= s.max[0] || y <= s.min[1] || y >= s.max[1] || z <= s.min[2] || z >= s.max[2]) continue;
+              best = Math.max(best, depthIn(s, x, y, z) * S);
+            }
+          }
+        }
+        out[label] = best;
+      }
+      return out;
+    },
+  };
+}
+const shown = (o, root) => { for (let x = o; x && x !== root; x = x.parent) if (!x.visible) return false; return true; };
+
+/**
+ * Aplica a margem às profundidades de um clipe (uma por quadro, em metros).
+ * @param {number[]} depths
+ * @param {{ times: number[], loop: boolean }} options instante de cada quadro; num laço, o último emenda com o primeiro
+ * @returns {WeaponDepth}
+ */
+function judgeWeapon(depths, { times, loop }) {
+  const n = loop && depths.length > 1 ? depths.length - 1 : depths.length, on = (f) => depths[f] > WEAPON_MARGIN.contact;
+  let depth = 0, frame = 0, longest = 0, from = 0;
+  for (let f = 0; f < depths.length; f++) if (depths[f] > depth) { depth = depths[f]; frame = f; }
+  const step = depths.length > 1 ? times[depths.length - 1] / (depths.length - 1) : 0;
+  for (let f = 0; f < n; f++) {
+    if (!on(f)) continue;
+    let k = 1; while (k < n && (loop || f + k < n) && on((f + k) % n)) k++;
+    if (k > longest) { longest = k; from = f; }
+  }
+  const deep = depth > WEAPON_MARGIN.depth * 1.001, held = !loop && n > 0 && on(n - 1), time = longest * step;
+  const lasting = held || time > WEAPON_MARGIN.time + step / 2 + 1e-9;
+  return { depth: Math.round(depth * 1e4) / 1e4, frame, time: times[frame] || 0, longest: Math.round(time * 1e4) / 1e4, from, deep, lasting, ok: !deep && !lasting };
 }
 
 // validation.js — medição de colisão e de contato com o chão durante uma animação, para qualquer esqueleto.
@@ -1759,9 +2153,11 @@ const CELL = 0.05;
 /**
  * @typedef {object} CollisionRules
  * @property {Map<string, GroupPredicate>} groups nome → predicado
- * @property {{ a: string, b: string, label: string }[]} pairs pares medidos
+ * @property {{ a: string, b: string, label: string, weapon?: boolean }[]} pairs pares medidos
  * @property {(name: string, predicate: GroupPredicate) => void} registerGroup define (ou troca) um grupo
- * @property {(a: string, b: string, label?: string) => void} registerPair define um par (rótulo padrão `a×b`)
+ * @property {(a: string, b: string, label?: string, options?: { weapon?: boolean }) => void} registerPair define um par (rótulo
+ *   padrão `a×b`). Com `weapon: true`, `a` é uma arma e vale a margem das armas: até 1 voxel dentro de `b`, em quadros
+ *   isolados (`b` pode ser 'chao', o chão)
  */
 
 /**
@@ -1771,13 +2167,13 @@ const CELL = 0.05;
 function collisionRules() {
   /** @type {Map<string, GroupPredicate>} */
   const groups = new Map();
-  /** @type {{ a: string, b: string, label: string }[]} */
+  /** @type {{ a: string, b: string, label: string, weapon?: boolean }[]} */
   const pairs = [];
   return {
     groups, pairs,
     registerGroup(name, predicate) { groups.set(name, predicate); },
-    registerPair(a, b, label = `${a}×${b}`) {
-      if (!pairs.some((p) => p.a === a && p.b === b)) pairs.push({ a, b, label });
+    registerPair(a, b, label = `${a}×${b}`, { weapon = false } = {}) {
+      if (!pairs.some((p) => p.a === a && p.b === b)) pairs.push(weapon ? { a, b, label, weapon } : { a, b, label });
     },
   };
 }
@@ -1938,7 +2334,7 @@ function nearest(A, GB, reach) {
  */
 function createMeasurer(character, rules) {
   const GROUPS = rules.groups;
-  const pairs = rules.pairs.filter((x) => GROUPS.has(x.a) && GROUPS.has(x.b));
+  const pairs = rules.pairs.filter((x) => !x.weapon && GROUPS.has(x.a) && GROUPS.has(x.b));   // as armas: weaponDepth.js
   const used = [...new Set(pairs.flatMap((x) => [x.a, x.b]))];
   const groups = prepareGroups(character.group, used, GROUPS);
   const active = pairs.filter((x) => groups.get(x.a).length && groups.get(x.b).length);
@@ -2015,7 +2411,7 @@ function sweepClip(character, clip, times, onFrame) {
 
 /**
  * @typedef {object} ValidationProblem
- * @property {string} kind `ground`: corpo abaixo do chão; `parts`: duas partes do corpo (ou a arma) que estavam afastadas no repouso agora se tocam; `nan`: transformação inválida; ou o `name` de um medidor extra (ex.: `skirt`).
+ * @property {string} kind `weapon`: arma fora da margem (mais de 1 voxel dentro da parte, ou em contato por mais de 0,1 s); `ground`: corpo abaixo do chão; `parts`: duas partes do corpo (ou a arma) que estavam afastadas no repouso agora se tocam; `nan`: transformação inválida; ou o `name` de um medidor extra (ex.: `skirt`).
  * @property {number} frame Índice do quadro (tempo = frame × step, exceto o último, que é a duração do clipe).
  * @property {number} time Segundos.
  * @property {number} value Metros (altura do ponto mais baixo, distância entre as partes, ou o valor do medidor); 0 para `nan`.
@@ -2033,6 +2429,7 @@ function sweepClip(character, clip, times, onFrame) {
  * @property {number} finalGroundDistance Altura (m) do ponto mais baixo no último quadro (0 = apoiado no chão).
  * @property {{ distance: number, pair: string, frame: number, time: number } | null} minPartDistance A menor distância (m) entre dois grupos em todo o clipe, com o par e o quadro; `null` se nenhum par pôde ser medido.
  * @property {Record<string, { distance: number, frame: number, time: number }>} pairs Menor distância (m) de cada par, limitada a `reach`.
+ * @property {Record<string, import('./weaponDepth.js').WeaponDepth>} [weapons] só com pares de arma nas regras: o pior de cada par
  * @property {ValidationProblem[]} problems Quadros problemáticos, em ordem de quadro.
  * @property {boolean} ok `problems` está vazio.
  */
@@ -2065,6 +2462,7 @@ function validateAnimation(character, clip, { rules = EMPTY_RULES, meters = [], 
   for (let i = 0; i * step < duration - 1e-9; i++) times.push(i * step);
   times.push(duration);
   const measurer = createMeasurer(character, rules);
+  const armed = rules.pairs.some((x) => x.weapon) ? weaponDepthMeter(character, rules) : null, depths = {};
   const extra = meters.map((d) => ({ d, meter: d.create(character), key: d.valueKey || 'value', best: null }));
   const pairs = {}, problems = [];
   const rest = measurer.pose({}, reach);          // pares já encostados no repouso (juntas) não são problema
@@ -2082,6 +2480,7 @@ function validateAnimation(character, clip, { rules = EMPTY_RULES, meters = [], 
       if (!pairs[rot] || (v.ponto && v.distancia < pairs[rot].distance)) pairs[rot] = { distance: round4(v.distancia), frame: f, time: round4(t) };
       if (v.ponto && v.distancia <= partLimit && rest[rot].distancia > VOXEL / 2) problems.push({ kind: 'parts', frame: f, time: t, value: round4(v.distancia), pair: rot });
     }
+    if (armed) for (const [label, d] of Object.entries(armed.pose())) (depths[label] ||= []).push(d);
     for (const x of extra) {
       if (!x.meter) continue;
       const v = x.meter.pose();
@@ -2089,6 +2488,10 @@ function validateAnimation(character, clip, { rules = EMPTY_RULES, meters = [], 
       if (v > x.d.tolerance) problems.push({ kind: x.d.name, frame: f, time: t, value: round4(v), pair: x.d.pair });
     }
   });
+  if (armed) for (const [pair, list] of Object.entries(depths)) {
+    const w = depths[pair] = judgeWeapon(list, { times, loop: !clip.userData || clip.userData.loop !== false });
+    if (!w.ok) problems.push({ kind: 'weapon', frame: w.deep ? w.frame : w.from, time: times[w.deep ? w.frame : w.from], value: w.depth, pair });
+  }
   let minPart = null;
   for (const [pair, v] of Object.entries(pairs)) if (!minPart || v.distance < minPart.distance) minPart = { distance: v.distance, pair, frame: v.frame, time: v.time };
   problems.sort((a, b) => a.frame - b.frame);
@@ -2097,6 +2500,7 @@ function validateAnimation(character, clip, { rules = EMPTY_RULES, meters = [], 
     minGroundDistance: round4(minGround), minGroundFrame, finalGroundDistance: round4(finalGround),
     minPartDistance: minPart, pairs,
   };
+  if (armed) /** @type {any} */ (out).weapons = depths;
   for (const x of extra) out[x.d.name] = x.best;
   return Object.assign(out, { problems, ok: problems.length === 0 });
 }
@@ -2735,6 +3139,18 @@ function checkGroupFields(groups, group, values, { free = [], method = 'setPart'
  * @property {Record<string, string[]>} chains ossos de cada cadeia, da base à ponta (cadeia ausente: lista vazia)
  * @property {import('./animations.js').ClipBuilder} clip ligado ao osso raiz (x, y, z das chaves o deslocam, em metros);
  *   todos os ossos ganham trilha, e as rotações das chaves somam à de repouso
+ * @property {Record<string, RigClipWeapon>} weapons armas da configuração, por encaixe (vazio = desarmado). Os nós delas
+ *   também ganham trilha em todos os clipes: gire a arma no encaixe com `p: { [weapons.boca.node]: [rx, ry, rz] }`
+ */
+
+/**
+ * O que uma fábrica sabe da arma de um encaixe (nada de cores nem do id: armas do mesmo arquétipo dividem os clipes).
+ * @typedef {object} RigClipWeapon
+ * @property {string} archetype
+ * @property {string} type tipo do encaixe
+ * @property {string} node nome do nó da arma (filho do osso do encaixe)
+ * @property {{ min: Vec3, max: Vec3 }} envelope caixa máxima do arquétipo, em voxels, no sistema da arma
+ * @property {Record<string, Vec3>} points pontos da arma (voxels)
  */
 
 /**
@@ -2757,7 +3173,9 @@ function checkGroupFields(groups, group, values, { free = [], method = 'setPart'
  * @property {(RigBone | RigChain)[]} bones
  * @property {RigValue<import('./sockets.js').SocketDefinition[]>} [sockets] encaixes (`bone` aceita 'Cauda:last'). Um
  *   encaixe num osso que não existe nesta configuração (`when`, cadeia curta) é omitido
- * @property {{ groups: Record<string, RigCollisionGroup>, pairs?: string[][] }} [collision] pairs: [a, b] ou [a, b, rótulo]
+ * @property {{ groups: Record<string, RigCollisionGroup>, pairs?: string[][], weapons?: string[] }} [collision] pairs: [a, b] ou
+ *   [a, b, rótulo]; weapons: grupos medidos contra as armas da configuração (padrão: todos). O grupo que contém o encaixe
+ *   da arma nunca é medido contra ela
  * @property {RigClipFactory[]} [clips]
  */
 
@@ -2782,6 +3200,7 @@ function checkGroupFields(groups, group, values, { free = [], method = 'setPart'
  * @property {Record<string, string[]>} chains
  * @property {readonly import('./sockets.js').SocketDefinition[]} sockets
  * @property {import('./validation.js').CollisionRules} collision
+ * @property {Record<string, RigClipWeapon>} weapons armas da configuração, por encaixe
  */
 
 /**
@@ -2959,6 +3378,7 @@ function defineRig(def) {
     if (!Array.isArray(refs) || !refs.length) { errors.push(`grupo de colisão "${name}": use uma lista de ossos, { only: [...] } ou uma função`); continue; }
     for (const ref of refs) { const p = chainNames.has(ref) ? null : refProblem(ref); if (p) errors.push(`grupo de colisão "${name}": ${p}`); }
   }
+  for (const g of collision.weapons || []) if (!(g in (collision.groups || {}))) errors.push(`colisão das armas: grupo "${g}" não existe`);
   for (const p of collision.pairs || []) {
     if (!Array.isArray(p) || p.length < 2) { errors.push('par de colisão: use [grupoA, grupoB]'); continue; }
     for (const g of p.slice(0, 2)) if (!(g in (collision.groups || {}))) errors.push(`par de colisão ${p[0]}×${p[1]}: grupo "${g}" não existe`);
@@ -2972,13 +3392,25 @@ function defineRig(def) {
   const uid = nextUid++;
   let revision = 0;
 
+  /** O campo `weapons` (armas por encaixe) vale para todo rig, a não ser que ele declare um campo com esse nome. */
+  const armable = !('weapons' in fields);
+
   function normalize(input = {}, warnings) {
+    const out = normalizeFields(input, warnings), asked = armable && input && /** @type {any} */ (input).weapons;
+    if (asked) {
+      const w = normalizeSocketWeapons(asked, resolveFields(out).sockets, warnings);
+      if (Object.keys(w).length) out.weapons = w;   // desarmado: o campo não existe
+    }
+    return out;
+  }
+
+  function normalizeFields(input, warnings) {
     const warn = (t) => (warnings ? warnings.push(t) : console.warn(`[${def.id}] ${t}`));
     const src = input || {}, out = { ...defaults };
     if (src.type !== undefined && src.type !== def.id) warn(`a configuração é do tipo "${src.type}"; usada como "${def.id}"`);
     if (typeof src.name === 'string' && src.name) out.name = src.name;
     for (const [k, v] of Object.entries(src)) {
-      if (FREE_FIELDS.includes(k) || v === undefined) continue;
+      if (FREE_FIELDS.includes(k) || v === undefined || (armable && k === 'weapons')) continue;
       const f = fields[k];
       if (!f) { warn(`campo desconhecido "${k}": ignorado`); continue; }
       const r = fieldValue(f, v);
@@ -2997,7 +3429,35 @@ function defineRig(def) {
   };
 
   function resolve(input) {
-    const cfg = normalize(input, []);
+    const cfg = normalizeFields(input, []), sk = resolveFields(cfg), asked = armable && input && input.weapons;
+    if (!asked) return sk;
+    const w = normalizeSocketWeapons(asked, sk.sockets, []);
+    if (!Object.keys(w).length) return sk;
+    cfg.weapons = w;
+    const nodes = new Set();
+    for (const s of sk.sockets) if (w[s.name]) {
+      const a = ARCHETYPES[w[s.name].archetype];
+      sk.weapons[s.name] = { archetype: a.id, type: s.type, node: s.node, envelope: a.envelope, points: weaponPoints(weaponDefinition(w[s.name].id)) };
+      nodes.add(s.node);
+    }
+    // colisão: as armas saem dos grupos do corpo e entram em grupos próprios (arma_<encaixe>)
+    const parentOf = new Map(sk.bones.map((b) => [b.name, b.parent]));
+    const own = [...sk.collision.groups];
+    for (const [name, g] of own) sk.collision.registerGroup(name, (mesh, path, segs) => !segs.some((x) => nodes.has(x)) && g(mesh, path, segs));
+    for (const s of sk.sockets) if (w[s.name]) {
+      const group = 'arma_' + s.name, chain = [];
+      for (let b = s.bone; b; b = parentOf.get(b)) chain.unshift(b);
+      const segs = [...chain, 'Malha_' + s.bone], path = segs.join('/');
+      sk.collision.registerGroup(group, boneGroup(s.node));
+      const holds = (g) => { try { return g(/** @type {any} */ ({ name: segs[segs.length - 1], isMesh: true, parent: null }), path, segs); } catch { return false; } };
+      for (const [name, g] of own) if (collision.weapons ? collision.weapons.includes(name) : true) if (!holds(g)) sk.collision.registerPair(group, name, undefined, { weapon: true });
+      sk.collision.registerPair(group, 'chao', undefined, { weapon: true });
+    }
+    return sk;
+  }
+
+  /** Resolve uma configuração já completa, sem as armas. @returns {ResolvedRig} */
+  function resolveFields(cfg) {
     const m = def.measure ? run('measure', () => def.measure(strict(cfg, 'campo'))) : {};
     if (!isObject(m)) throw new Error(`${label}: measure deveria devolver um objeto`);
     for (const [k, v] of Object.entries(m)) if (v === undefined || (typeof v === 'number' && !Number.isFinite(v))) throw new Error(`${label}: medida "${k}" inválida (${v})`);
@@ -3063,7 +3523,7 @@ function defineRig(def) {
       rules.registerGroup(name, typeof g === 'function' ? g : Array.isArray(g) ? boneGroup(...expand(g)) : onlyBones(...expand(g.only)));
     }
     for (const [a, b, l] of collision.pairs || []) rules.registerPair(a, b, l);
-    return { cfg, m, colors, bones, chains, sockets, collision: rules };
+    return { cfg, m, colors, bones, chains, sockets, collision: rules, weapons: {} };
   }
 
   const registry = createClipRegistry({
@@ -3072,8 +3532,10 @@ function defineRig(def) {
       const sk = resolve(cfg), names = new Set(sk.bones.map((b) => b.name)), base = sk.bones[0];
       const has = (n) => names.has(n) || !!root.getObjectByName(n);   // os nós dos encaixes também podem ser animados
       const restRotation = Object.fromEntries(sk.bones.filter((b) => b.rotation).map((b) => [b.name, b.rotation]));
-      const clip = clipBuilder({ has, tracked: [...names], rootBone: base.name, rootPosition: /** @type {Vec3} */ (base.pivot.map((v) => v * S)), restRotation });
-      return /** @type {RigClipContext} */ ({ root, m, cfg, has, bones: [...names], chains: sk.chains, clip });
+      const armed = sk.sockets.filter((s) => sk.weapons[s.name]);
+      for (const s of armed) if (s.rotation) restRotation[s.node] = s.rotation;
+      const clip = clipBuilder({ has, tracked: [...names, ...armed.map((s) => s.node)], rootBone: base.name, rootPosition: /** @type {Vec3} */ (base.pivot.map((v) => v * S)), restRotation });
+      return /** @type {RigClipContext} */ ({ root, m, cfg, has, bones: [...names], chains: sk.chains, clip, weapons: sk.weapons });
     },
   });
   /** @type {Rig['clips']} */
@@ -3105,7 +3567,7 @@ function defineRig(def) {
 //   const mixer = new THREE.AnimationMixer(p.group);
 //   mixer.clipAction(p.clips.Idle).play();
 //   p.setPart('tail', { tail: 3 }, { mixer });   // troca sem recriar: só as malhas que mudaram são geradas
-//   mountWeapons(p.group, p.sockets, { boca: { id: 'sword1H' } });
+//   p.updateConfig({ weapons: { boca: { id: 'sword1H' } } }, { mixer });   // armas na configuração, por encaixe
 //   p.dispose();
 //
 // Troca de peças: não há tabela de dependências. Os voxels de todas as partes são desenhados de novo (é barato) e só
@@ -3158,6 +3620,7 @@ const RIG_FREE_FIELDS = ['name'];
  * @property {number} heightMeters altura em repouso
  * @property {readonly import('./sockets.js').SocketDefinition[]} sockets encaixes, para `mountWeapons(group, sockets, …)`
  * @property {import('./validation.js').CollisionRules} collision regras de colisão, para `validateAnimation(c, clip, { rules: c.collision })`
+ * @property {Record<string, THREE.Mesh>} weapons malhas das armas da configuração (`config.weapons`), por encaixe
  * @property {import('./defineRig.js').Rig} rig
  * @property {import('./cache.js').CharacterCache | null} cache
  * @property {(clip: THREE.AnimationClip) => THREE.AnimationClip} addClip acrescenta (ou substitui) um clipe; sobrevive às trocas
@@ -3209,7 +3672,10 @@ function buildRig(rig, input = {}, { bake = 0, cache = null, sources = null, war
   const cc = cache === true ? sharedCharacterCache() : cache || null;
   const mats = materials(S, bake ? 0 : 0.04);
   const clipFields = Object.keys(rig.fields).filter((k) => rig.fields[k].type !== 'color');
-  const clipKey = (root, m, cfg) => clipSetKey(root, m, cfg, { fields: clipFields, before: (h) => h.str('rig').str(rig.clipVersion(root, cfg)) });
+  const clipKey = (root, m, cfg) => clipSetKey(root, m, cfg, { fields: clipFields, before: (h) => {
+    h.str('rig').str(rig.clipVersion(root, cfg));
+    if (cfg.weapons) h.str(JSON.stringify(rig.resolve(cfg).weapons));
+  } });
 
   const root = new THREE.Group();
   /** @type {Record<string, any>} */ const cfg = {};
@@ -3320,12 +3786,32 @@ function buildRig(rig, input = {}, { bake = 0, cache = null, sources = null, war
     return { meshes, parts: [...touched], shapeChanged, moves };
   }
 
+  /**
+   * Prende, troca e tira as armas da configuração (só os encaixes que mudaram; o que o jogo prendeu com mountWeapons em
+   * outros fica). Devolve os nós dos encaixes que mudaram e se algum clipe pode mudar.
+   */
+  function arm(before = {}, after = {}) {
+    const names = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter((n) => !sameJSON(before[n], after[n]));
+    const items = {}, meshes = [];
+    for (const n of names) {
+      if (sockets.some((s) => s.name === n)) { items[n] = after[n] || null; continue; }
+      const node = spareNodes.get(socketNode({ name: n, type: '', bone: '', node: weaponNodes.get(n) }));   // o encaixe sumiu (cauda mais curta): a arma some com ele
+      if (node) { for (const c of [...node.children]) { node.remove(c); c.traverse((o) => { if (/** @type {any} */ (o).isMesh) /** @type {any} */ (o).geometry.dispose(); }); } }
+    }
+    if (Object.keys(items).length) mountWeapons(root, sockets, items, { bake });
+    for (const s of sockets) if (after[s.name]) weaponNodes.set(s.name, socketNode(s));
+    for (const n of names) meshes.push((after[n] ? (before[n] ? '~' : '+') : '-') + 'arma:' + n);
+    return { meshes, clips: names.some((n) => !before[n] || !after[n] || before[n].id !== after[n].id) };
+  }
+  /** @type {Map<string, string>} encaixe → nó, dos que já tiveram arma da configuração */ const weaponNodes = new Map();
+
   /** Aplica uma configuração normalizada. */
   function apply(next, src) {
     const sk = rig.resolve(next), parts = drawParts(rig, sk, bake);
     const fields = [...new Set([...Object.keys(cfg), ...Object.keys(next)])].filter((k) => !sameJSON(cfg[k], next[k]));
     const measuresChanged = !sameJSON(m, sk.m);
-    const r = sync(sk, parts, src);
+    const r = sync(sk, parts, src), armed = arm(cfg.weapons, next.weapons);
+    r.meshes.push(...armed.meshes);
     replaceValues(cfg, next); replaceValues(m, sk.m);
     root.name = cfg.name;
     if (r.shapeChanged) {
@@ -3333,7 +3819,7 @@ function buildRig(rig, input = {}, { bake = 0, cache = null, sources = null, war
       atRest(() => { for (const list of owned.values()) for (const me of list) box.union(one.copy(me.geometry.boundingBox).applyMatrix4(me.matrixWorld)); });
       heightMeters = box.isEmpty() ? 0 : box.max.y;
     }
-    if (r.shapeChanged || measuresChanged || fields.some((f) => clipFields.includes(f))) {
+    if (armed.clips || r.shapeChanged || measuresChanged || fields.some((f) => clipFields.includes(f))) {
       const made = rebuildClips({ root, m, cfg, create: () => rig.clips.create(root, m, cfg), cache: cc, key: clipKey, previous: baseClips, previousKey: clipsKey, atRest });
       baseClips = made.clips; clipsKey = made.key;
       clips = applyEdits({ ...baseClips });
@@ -3359,6 +3845,14 @@ function buildRig(rig, input = {}, { bake = 0, cache = null, sources = null, war
     get clips() { return clips; },
     get sockets() { return sockets; },
     get collision() { return collision; },
+    get weapons() {
+      const out = {};
+      for (const { socket, node } of socketNodes(bones, sockets)) {
+        const mesh = cfg.weapons && cfg.weapons[socket.name] && node.children.find((c) => /** @type {any} */ (c).isMesh);
+        if (mesh) out[socket.name] = /** @type {THREE.Mesh} */ (mesh);
+      }
+      return out;
+    },
     get heightMeters() { return heightMeters; },
     addClip(clip) {
       if (!clip || !clip.name) throw new TypeError('addClip: o clipe precisa de um nome');
@@ -3561,10 +4055,35 @@ function mergeSkinned(parts) {
   return geo;
 }
 
-/** Reduz os voxels de um osso; uma parte fina que sumiria inteira é reduzida sem limite de ocupação. */
+/**
+ * Reduz os voxels de um osso sem deixar sumir as partes finas (canelas, dedos, antenas): numa coluna de blocos que
+ * ficaria vazia ao longo de um eixo, embora o modelo tenha voxels ali, entra o bloco mais ocupado.
+ */
 function reduced(B, f) {
-  let R = B.reduce(f);
-  if (!R.cells.size && B.cells.size) R = B.reduce(f, 1e-9);
+  const R = B.reduce(f);
+  /** @type {Map<string, number>} */ const count = new Map();   // voxels de cada bloco
+  for (const { x, y, z } of B.cells.values()) {
+    const k = Math.floor(x / f) + ',' + Math.floor(y / f) + ',' + Math.floor(z / f);
+    count.set(k, (count.get(k) || 0) + 1);
+  }
+  const kept = [new Set(), new Set(), new Set()];   // camadas ocupadas em x, y e z
+  const keep = (c) => c.forEach((v, axis) => kept[axis].add(v));
+  for (const { x, y, z } of R.cells.values()) keep([x, y, z]);
+  /** @type {Voxels | undefined} */ let loose;
+  for (let axis = 0; axis < 3; axis++) {
+    /** @type {Map<number, { c: number[], n: number }[]>} */ const missing = new Map();
+    for (const [k, n] of count) {
+      const c = k.split(',').map(Number);
+      if (kept[axis].has(c[axis])) continue;
+      if (!missing.has(c[axis])) missing.set(c[axis], []);
+      missing.get(c[axis]).push({ c, n });
+    }
+    for (const blocks of missing.values()) {
+      const most = Math.max(...blocks.map((b) => b.n));
+      loose ||= B.reduce(f, 1e-9);
+      for (const { c, n } of blocks) if (n === most) { const v = loose.get(c[0], c[1], c[2]); R.set(c[0], c[1], c[2], v.color, v.glow); keep(c); }
+    }
+  }
   return R;
 }
 
@@ -3668,6 +4187,218 @@ function hashText(t) {
   for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); a = Math.imul(a ^ c, 16777619); b = Math.imul(b, 33) ^ c; }
   return (a >>> 0).toString(36) + (b >>> 0).toString(36);
 }
+
+const { SOCKET_ARCHETYPES, acceptedArchetypes, weaponsForSocket, equipWeapons, withWeapons, aimBone } = (() => {   // src/weapons.js: escopo próprio
+// weapons.js — armas nas criaturas: o que cada encaixe aceita, a pose de cada arquétipo nele e a troca em jogo.
+//
+//   const lobo = createCreature('quadruped', { ...QUADRUPED_PRESETS.wolf, weapons: { boca: { id: 'sword1H', color1: 'C8CED6' } } });
+//   equipWeapons(lobo, { boca: 'dagger' }, { mixer });      // troca sem recriar; a animação continua
+//   equipWeapons(lobo, { boca: null }, { mixer });          // desarma
+//
+// O combate é do jogo: o pacote prende a arma, segura e ataca (`clip.userData.impact`, em segundos). Uma arma do jogo
+// (registerWeapon, do rig) entra nas poses e nos clipes do arquétipo dela. Sem armas, a criatura não muda em nada.
+//
+// Encaixes, por tipo (`socket.type`):
+//   mouth     atravessada entre os dentes: cabo na boca, lâmina para a direita da criatura, fio para a frente
+//   tail      na ponta, no prolongamento da cauda; fio para o lado em que o golpe varre
+//   tentacle  no prolongamento do tentáculo; fio para baixo (o lado das ventosas)
+//   claw      entre os dedos, com a ponta para a frente e a lâmina deitada
+//   back      guardada: deitada na diagonal sobre o dorso, cabo para o lado da cabeça
+
+
+/** @typedef {import('guigo-voxel-rig').SocketWeapon} SocketWeapon */
+/** @typedef {import('guigo-voxel-rig').RigClipContext} RigClipContext */
+/** @typedef {[number, number, number]} Vec3 */
+
+const VOXEL = 0.025, RAD = Math.PI / 180;
+const BLADES = ['sword1H', 'sword2H', 'axe2H', 'spear', 'staff', 'dagger', 'wand'];
+
+/**
+ * Arquétipos básicos que cada tipo de encaixe aceita. Um arquétipo novo do jogo entra com `setArchetypePose(id, tipo, …)`
+ * (do rig); `acceptedArchetypes(tipo)` lista tudo o que está valendo.
+ * @type {Readonly<Record<'mouth' | 'tail' | 'tentacle' | 'claw' | 'back', readonly string[]>>}
+ */
+const SOCKET_ARCHETYPES = Object.freeze({
+  mouth: Object.freeze(BLADES),
+  tail: Object.freeze([...BLADES]),
+  tentacle: Object.freeze([...BLADES, 'shield']),
+  claw: Object.freeze(['sword1H', 'dagger', 'wand']),
+  back: Object.freeze(['sword1H', 'sword2H', 'shield', 'spear', 'axe2H', 'bow', 'crossbow', 'staff', 'dagger', 'wand']),
+});
+
+/** @param {string} type @returns {string[]} arquétipos (básicos e do jogo) com pose para o tipo de encaixe */
+const acceptedArchetypes = (type) => ARCHETYPE_IDS.filter((id) => ARCHETYPES[id].sockets && ARCHETYPES[id].sockets[type]);
+/** @param {string} type @returns {string[]} ids das armas registradas que vão num tipo de encaixe */
+const weaponsForSocket = (type) => { const ids = acceptedArchetypes(type); return listWeapons().filter((w) => ids.includes(w.archetype)).map((w) => w.id); };
+
+// ---------- poses (sistema do encaixe: X direita-esquerda, Y cima, Z frente; as frações evitam faces no mesmo plano) ----------
+/** Cabo comprido para trás (lança, cajado): na ponta da cauda e do tentáculo, a arma avança para só 5 voxels dele ficarem por dentro. */
+const butt = (id) => Math.max(0, -ARCHETYPES[id].envelope.min[1] - 5);
+/** @type {Record<string, (id: string) => import('guigo-voxel-rig').SocketPose>} */
+const POSES = {
+  mouth: () => ({ mount: { x: [0, 1, 0], y: [-1, 0, 0], z: [0, 0, 1] }, offset: [-0.2, -0.88, -1.2] }),
+  tail: (id) => ({ mount: { x: [0, -1, 0], y: [0, 0, -1], z: [1, 0, 0] }, offset: [0.07, 0.11, -2.5 - butt(id)] }),
+  tentacle: (id) => ({ mount: { x: [1, 0, 0], y: [0, 0, 1], z: [0, -1, 0] }, offset: id === 'shield' ? [0.07, -1.2, 0.3] : [0.07, 0.11, 1.3 + butt(id)] }),   // em guarda, o escudo fica de frente
+  claw: () => ({ mount: { x: [0, -1, 0], y: [0, 0, 1], z: [-1, 0, 0] }, offset: [0, 0, 0] }),
+  back: (id) => {   // sistema das costas: -Z para fora do dorso, +Y para a cabeça
+    if (id === 'shield') return { mount: { x: [-1, 0, 0], y: [0, 1, 0], z: [0, 0, -1] }, offset: [0.13, -4.11, 3.57] };
+    const { min, max } = ARCHETYPES[id].envelope, a = 24 * RAD, s = Math.sin(a), c = Math.cos(a), grip = Math.min(10, 0.3 * (max[1] - min[1])) + min[1];   // quanto a pegada fica atrás do encaixe: a ponta do cabo não chega ao pescoço
+    const y = /** @type {Vec3} */ ([-s, -c, 0]), flat = id === 'crossbow';
+    // deitada: a espessura (x) sai do dorso; a besta fica de barriga para baixo
+    return flat ? { mount: { x: [c, -s, 0], y, z: [0, 0, -1] }, offset: [-y[0] * grip, -y[1] * grip, -2.4] }
+      : { mount: { x: [0, 0, -1], y, z: [-c, s, 0] }, offset: [-y[0] * grip, -y[1] * grip, id === 'staff' ? -1.6 : -1.15] };
+  },
+};
+for (const [type, ids] of Object.entries(SOCKET_ARCHETYPES)) for (const id of ids) {
+  if (!(ARCHETYPES[id].sockets && ARCHETYPES[id].sockets[type])) setArchetypePose(id, type, POSES[type](id));   // o que o jogo já definiu fica
+}
+
+/**
+ * Troca armas de uma criatura (ou de uma criatura com LOD) sem recriá-la. Só os encaixes citados mudam; os clipes que
+ * dependem da arma são refeitos e, com `mixer`, as ações em andamento passam para os novos no mesmo tempo e peso.
+ * @template {import('guigo-voxel-rig').RigCharacter} C
+ * @param {C} creature
+ * @param {Record<string, SocketWeapon | string | null>} weapons encaixe → arma (`{ id, color1, color2, seed }` ou só o id); null desarma
+ * @param {{ mixer?: THREE.AnimationMixer, warnings?: string[] }} [options]
+ * @returns {ReturnType<C['updateConfig']>} como em `updateConfig` (`clips`, `actions`…)
+ */
+function equipWeapons(creature, weapons, options = {}) {
+  const next = { ...creature.config.weapons, ...weapons };
+  return /** @type {any} */ (creature.updateConfig({ weapons: next }, options));
+}
+
+// ======================================================================================
+// clipes de criatura armada: o que é comum a todos os tipos
+// ======================================================================================
+/**
+ * Embrulha a fábrica de clipes de um tipo. Desarmada, devolve os clipes dela como são. Armada:
+ *  - a boca que segura uma arma fica entreaberta na medida do cabo, em todos os clipes;
+ *  - a arma nunca atravessa o chão: gira na boca, na garra ou na ponta da cauda o que faltar;
+ *  - em Death ela tomba e fica deitada no chão.
+ * @param {(ctx: RigClipContext) => Record<string, THREE.AnimationClip>} create
+ * @returns {(ctx: RigClipContext) => Record<string, THREE.AnimationClip>}
+ */
+const withWeapons = (create) => (ctx) => {
+  const clips = create(ctx), held = Object.values(ctx.weapons);
+  if (!held.length) return clips;
+  const saved = [];
+  ctx.root.traverse((o) => { if (o !== ctx.root) saved.push([o, o.position.clone(), o.quaternion.clone()]); });
+  try { for (const clip of Object.values(clips)) settle(ctx, clip, held); }
+  finally { for (const [o, p, q] of saved) { o.position.copy(p); o.quaternion.copy(q); } ctx.root.updateMatrixWorld(true); }
+  return clips;
+};
+
+/**
+ * Chave (graus) do osso `last` para ele ficar com a orientação `world` [inclinação, guinada, giro] em relação à criatura,
+ * dadas as chaves `p` dos ossos acima dele. Serve para a lâmina na boca cortar na altura certa com o pescoço em qualquer pose.
+ * @param {THREE.Object3D} root
+ * @param {Record<string, number[]>} p
+ * @param {string} last
+ * @param {number[]} world
+ * @returns {number[]}
+ */
+function aimBone(root, p, last, world) {
+  const quat = (r) => new THREE.Quaternion().setFromEuler(new THREE.Euler(r[0] * RAD, r[1] * RAD, r[2] * RAD, 'YXZ'));
+  const key = (r) => new THREE.Quaternion().setFromEuler(new THREE.Euler(r[0] * RAD, r[1] * RAD, r[2] * RAD));
+  const bone = root.getObjectByName(last), above = [], q = new THREE.Quaternion();
+  for (let b = bone.parent; b && b !== root; b = b.parent) above.unshift(b);
+  for (const b of above) { q.multiply(b.quaternion); if (p[b.name]) q.multiply(key(p[b.name])); }
+  const e = new THREE.Euler().setFromQuaternion(q.multiply(bone.quaternion).invert().multiply(quat(world)));
+  return [e.x / RAD, e.y / RAD, e.z / RAD];
+}
+
+const UP = new THREE.Vector3(0, 1, 0);
+/** Contorno da arma (metros, no sistema do nó dela): os cantos da seção em cada altura do cabo à ponta. */
+function outline(node) {
+  const mesh = /** @type {THREE.Mesh} */ (node.children.find((c) => /** @type {any} */ (c).isMesh)), p = mesh.geometry.getAttribute('position'), rows = new Map();
+  for (let i = 0; i < p.count; i++) {
+    const y = Math.round(p.getY(i) / VOXEL), r = rows.get(y) || [Infinity, -Infinity, Infinity, -Infinity];
+    rows.set(y, [Math.min(r[0], p.getX(i)), Math.max(r[1], p.getX(i)), Math.min(r[2], p.getZ(i)), Math.max(r[3], p.getZ(i))]);
+  }
+  mesh.updateMatrix();
+  return [...rows].flatMap(([y, [x0, x1, z0, z1]]) => [[x0, z0], [x0, z1], [x1, z0], [x1, z1]].map(([x, z]) => new THREE.Vector3(x, y * VOXEL, z).applyMatrix4(mesh.matrix)));
+}
+
+function settle({ root }, clip, held) {
+  const loop = clip.userData.loop !== false, dur = clip.duration;
+  const bound = clip.tracks.map((track) => {
+    const dot = track.name.lastIndexOf('.'), o = root.getObjectByName(track.name.slice(0, dot));
+    return o && { track, o, prop: track.name.slice(dot + 1), at: /** @type {any} */ (track).createInterpolant() };
+  }).filter(Boolean);
+  const pose = (t) => { for (const { o, prop, at } of bound) o[prop].fromArray(at.evaluate(t)); root.updateMatrixWorld(true); };
+
+  // a mandíbula segura o cabo: abertura fixa, na medida dele
+  const mouth = held.find((w) => w.type === 'mouth'), jaw = bound.find((b) => b.track.name === 'Mandibula.quaternion');
+  if (mouth && jaw) {
+    const node = root.getObjectByName(mouth.node), far = Math.max(2, (node.position.z - jaw.o.position.z) / VOXEL - 1.2);
+    const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.min(0.6, Math.atan(1.9 / far)));
+    const v = jaw.track.values;
+    for (let i = 0; i < v.length; i += 4) q.toArray(v, i);
+  }
+
+  const world = new THREE.Quaternion(), origin = new THREE.Vector3(), v = new THREE.Vector3(), turn = new THREE.Quaternion(), axis = new THREE.Vector3();
+  for (const w of held) {
+    const b = bound.find((x) => x.o.name === w.node);
+    if (!b) continue;
+    const points = outline(b.o), times = new Set(b.track.times);
+    for (let k = 0, n = Math.max(1, Math.round(dur * 60)); k <= n; k++) times.add(Math.fround(k / n * dur));
+    const list = [...times].sort((x, y) => x - y).filter((t, i, a) => !i || t - a[i - 1] > 1e-4), values = [];
+    const lowest = (q) => { let low = Infinity, at = null; for (const p of points) { v.copy(p).applyQuaternion(q); if (v.y < low) { low = v.y; at = p; } } return { low, at }; };
+    /** Ergue a arma em torno da pegada até ela não passar do chão. */
+    const lift = (q, floor) => {
+      const { low, at } = lowest(q);
+      if (origin.y + low >= floor) return q;
+      axis.copy(at).applyQuaternion(q).cross(UP).normalize();
+      if (axis.lengthSq() < 0.5) return q;
+      const base = q.clone(), ax = axis.clone(), h = origin.y;
+      const height = (a) => h + lowest(q.copy(base).premultiply(turn.setFromAxisAngle(ax, a))).low;
+      // o menor giro que basta; se nenhum bastar (pegada rente ao chão), o que afunda menos
+      let hi = 0, best = -Infinity, found = false;
+      for (let a = 0; a <= 150 * RAD && !found; a += 5 * RAD) { const y = height(a); if (y > best + 1e-5) { best = y; hi = a; } found = y >= floor; }
+      if (found) { let lo = hi - 5 * RAD; for (let i = 0; i < 8; i++) { const mid = (lo + hi) / 2; if (height(mid) >= floor) hi = mid; else lo = mid; } }
+      return q.copy(base).premultiply(turn.setFromAxisAngle(ax, hi));
+    };
+    // Death: a orientação final, deitada no chão, no sistema do osso
+    let lying = null;
+    if (!loop && clip.name === 'Death' && w.type !== 'back') { pose(dur); lying = lieDown(b.o, w, lift, origin, world); }
+    for (const t of list) {
+      pose(t);
+      if (lying) { const u = THREE.MathUtils.smoothstep(t / dur, w.archetype === 'shield' ? 0.05 : 0.3, w.archetype === 'shield' ? 0.32 : 0.62); b.o.quaternion.slerp(lying, u); b.o.updateMatrixWorld(true); }
+      b.o.getWorldQuaternion(world); b.o.getWorldPosition(origin);
+      const q = lift(world.clone(), 0.25 * VOXEL);
+      if (q.angleTo(world) > 1e-5) b.o.quaternion.copy(b.o.parent.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(q));
+      const n = values.length;
+      if (n && b.o.quaternion.x * values[n - 4] + b.o.quaternion.y * values[n - 3] + b.o.quaternion.z * values[n - 2] + b.o.quaternion.w * values[n - 1] < 0) values.push(-b.o.quaternion.x, -b.o.quaternion.y, -b.o.quaternion.z, -b.o.quaternion.w);
+      else values.push(b.o.quaternion.x, b.o.quaternion.y, b.o.quaternion.z, b.o.quaternion.w);
+    }
+    clip.tracks[clip.tracks.indexOf(b.track)] = new THREE.QuaternionKeyframeTrack(b.track.name, list, values);
+  }
+}
+
+/** Orientação (no osso) de uma arma deitada de chapa no chão, com a ponta para onde ela já aponta (ou para a frente da cabeça). */
+function lieDown(node, w, lift, origin, world) {
+  const mesh = node.children.find((c) => /** @type {any} */ (c).isMesh);
+  node.getWorldPosition(origin); node.getWorldQuaternion(world);
+  const full = world.clone().multiply(mesh.quaternion), tip = UP.clone().applyQuaternion(full);
+  if (w.type === 'mouth' && w.envelope.min[1] < -8) {   // cabo comprido: de través em relação à linha corpo-pegada, para não voltar pelo corpo
+    let body = node; while (body.parent && body.parent.parent && body.parent.name !== 'Raiz' && body.name !== 'Corpo') body = body.parent;
+    const out = body.getWorldPosition(new THREE.Vector3()).sub(origin).setY(0).cross(UP);
+    if (out.lengthSq() > 1e-6) tip.copy(out.dot(tip) < 0 ? out.negate() : out);
+  }
+  else if (w.type === 'mouth') { tip.set(0, 0, 1).applyQuaternion(node.parent.getWorldQuaternion(new THREE.Quaternion())).addScaledVector(UP.clone().applyQuaternion(full).setY(0), 0.6); }
+  tip.y = 0; if (tip.lengthSq() < 1e-4) tip.set(0, 0, 1);
+  tip.normalize();
+  const len = w.envelope.max[1] * VOXEL, shield = w.archetype === 'shield', droop = shield ? 0 : Math.asin(THREE.MathUtils.clamp(origin.y / len, 0, 0.9));
+  tip.multiplyScalar(Math.cos(droop)).setY(-Math.sin(droop));
+  const flat = new THREE.Vector3(1, 0, 0).applyQuaternion(full), side = new THREE.Vector3().crossVectors(UP, tip).normalize(), x = new THREE.Vector3().crossVectors(tip, side);
+  if (x.dot(flat) < 0) { x.negate(); side.negate(); }
+  if (shield) x.crossVectors(tip, UP);   // com a face para cima
+  const q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, tip, new THREE.Vector3().crossVectors(x, tip))).multiply(mesh.quaternion.clone().invert());
+  lift(q, 0.25 * VOXEL);
+  return node.parent.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(q);
+}
+return { SOCKET_ARCHETYPES, acceptedArchetypes, weaponsForSocket, equipWeapons, withWeapons, aimBone };
+})();
 
 // creature.js — registro dos tipos de criatura e a criação delas.
 //
@@ -3886,7 +4617,7 @@ const QUADRUPED = {
 
   sockets: ({ m }) => [
     { name: 'boca', type: 'mouth', bone: 'Cabeca', position: [0, -1, 3 + m.ml] },
-    { name: 'costas', type: 'back', bone: 'Corpo', position: [0, m.height, 0] },
+    { name: 'costas', type: 'back', bone: 'Corpo', position: [0, m.height, -2], rotation: [90, 0, 0] },
     { name: 'cauda', type: 'tail', bone: 'Cauda:last', position: [0, 0, -3] },
   ],
   collision: {
@@ -3895,8 +4626,9 @@ const QUADRUPED = {
       patasFrente: ['PataDF', 'PataEF'], patasTras: ['PataDT', 'PataET'],
     },
     pairs: [['cabeca', 'corpo'], ['cabeca', 'patasFrente'], ['cauda', 'patasTras'], ['patasFrente', 'patasTras'], ['cauda', 'cabeca']],
+    weapons: ['cabeca', 'corpo'],
   },
-  clips: [{ name: 'base', create: baseClips }],
+  clips: [{ name: 'base', create: withWeapons(baseClips) }],
 };
 
 // ======================================================================================
@@ -4084,7 +4816,8 @@ function drawShank(v, { m, cfg, colors }) {
 /** Mede o ponto mais baixo (m) da malha em qualquer pose, sem alterar o que está montado. */
 function makeGrounder(root, rootName) {
   const bones = [], meshes = [];
-  root.traverse((o) => { if (o === root) return; (o.isMesh ? meshes : bones).push(o); });
+  const visit = (o) => { for (const c of o.children) if (!c.name.startsWith('Encaixe_')) { (c.isMesh ? meshes : bones).push(c); visit(c); } };   // as armas não apoiam ninguém
+  visit(root);
   const rest = bones.map((b) => ({ b, q: b.quaternion.clone(), p: b.position.clone() }));
   const hub = bones.find((b) => b.name === rootName), hubRest = hub.position.clone();
   const positions = meshes.map((mesh) => mesh.geometry.getAttribute('position').array);
@@ -4158,7 +4891,8 @@ function legKinematics(m) {
 }
 
 /** @param {import('guigo-voxel-rig').RigClipContext} ctx */
-function baseClips({ root, clip, chains, m, has }) {
+function baseClips({ root, clip, chains, m, has, weapons }) {
+  const held = !!weapons.cauda, flag = held && m.tailStyle === 'horse' ? 75 / Math.max(1, m.tail - 1) : 0;   // cauda de crina armada: erguida, para a arma não bater nas pernas
   const turn = 2 * Math.PI;
   const hasEars = has('OrelhaD'), earsD = ['OrelhaD', 'OrelhaE'];
   const ground = makeGrounder(root, 'Corpo');
@@ -4178,7 +4912,7 @@ function baseClips({ root, clip, chains, m, has }) {
   const legs = (fn) => Object.fromEntries(legIds.flatMap((id) => { const [a, k] = fn(id); return [['Pata' + id, [a, 0, 0]], ['Canela' + id, [k, 0, 0]]]; }));
   const neck = (total) => chainPose(chains.Pescoco, () => [total / m.neck, 0, 0]);
   const ears = (r) => (hasEars ? Object.fromEntries(earsD.map((n, i) => [n, r(i ? 1 : -1)])) : {});
-  const tail = (fn) => chainPose(chains.Cauda, fn);
+  const tail = (fn) => chainPose(chains.Cauda, held ? (t, i, n) => { const r = fn(t, i, n); return [r[0] * (r[0] < 0 ? 0.08 : 1) + (i ? flag : 0), r[1], r[2]]; } : fn);   // armada, quase não baixa
   const sw = { thin: 1, bushy: 0.8, stub: 0.4, horse: 0.9 };
 
   // ---- Idle: respira, olha em volta, mexe a orelha e a cauda (3 s)
@@ -4277,6 +5011,23 @@ function baseClips({ root, clip, chains, m, has }) {
   ];
   const Attack = build('Attack', 0.95, attackKeys, false);
   Attack.userData.impact = 0.5;
+  // ---- Attack com arma na boca: vira a cabeça para o lado da lâmina, avança e corta em arco para a frente e para a
+  // esquerda; a lâmina para um instante no contato (0,49 a 0,56 s) e segue até o fim do arco (1,1 s)
+  const Slash = () => {
+    const turnNeck = (pitch, yaw) => chainPose(chains.Pescoco, () => [pitch / m.neck, yaw / m.neck, 0]);
+    const at = (t, ease, { z, crouch, body, neckTo, head, ear = -30, tailUp = 0, hindDrop = 0 }) => ({ t, ease, z: z * VOXEL, p: { Corpo: body, ...turnNeck(...neckTo), Cabeca: aimBone(root, { Corpo: body, ...turnNeck(...neckTo) }, 'Cabeca', head), ...ears(() => [ear, 0, 0]), ...tail((k) => [tailUp, -0.5 * body[1] - 0.12 * neckTo[1] * (1 + k), 0]), ...planted(z, crouch, body[0], hindDrop) } });
+    const c = build('Attack', 1.1, [
+      { t: 0, p: {} },
+      at(0.3, 'inOut', { z: -1.6, crouch: 2.5, body: [-4, -5, 0], neckTo: [-8, -26], head: [-4, -50, -12], tailUp: 6, hindDrop: 1.5 }),
+      at(0.38, 'linear', { z: -1.8, crouch: 2.7, body: [-4, -5.5, 0], neckTo: [-9, -28], head: [-4, -54, -13], tailUp: 7, hindDrop: 1.5 }),
+      at(0.49, 'in', { z: 3.2, crouch: 1.6, body: [6, 5, 0], neckTo: [12, 24], head: [6, 52, 3], tailUp: -8 }),
+      at(0.56, 'linear', { z: 3.4, crouch: 1.7, body: [6, 5.5, 0], neckTo: [12, 27], head: [6, 56, 4], tailUp: -8 }),
+      at(0.68, 'out', { z: 3, crouch: 1.6, body: [5, 7, 0], neckTo: [10, 40], head: [4, 86, 8], tailUp: -6 }),
+      { t: 1.1, ease: 'inOut', p: {} },
+    ], false);
+    c.userData.impact = 0.49;
+    return c;
+  };
 
   // ---- Hit: recua e se encolhe, depois volta (0,5 s)
   const Hit = build('Hit', 0.5, [
@@ -4340,7 +5091,7 @@ function baseClips({ root, clip, chains, m, has }) {
   ], false);
 
 
-  return { Idle, Walk, Run, Attack, Hit, Death, Jump, Sit };
+  return { Idle, Walk, Run, Attack: weapons.boca ? Slash() : Attack, Hit, Death, Jump, Sit };
 }
 return { QUADRUPED, QUADRUPED_PRESETS };
 })();
@@ -4589,8 +5340,8 @@ const DRAGON = {
   ],
 
   sockets: ({ m }) => [
-    { name: 'boca', type: 'mouth', bone: 'Cabeca', position: [0, -headDrop(m), m.skullD - 3 + m.snoutL] },
-    { name: 'costas', type: 'back', bone: 'Corpo', position: [0, m.hh, 0] },
+    { name: 'boca', type: 'mouth', bone: 'Cabeca', position: [2 - m.snoutW, -headDrop(m), m.skullD - 3 + m.snoutL] },
+    { name: 'costas', type: 'back', bone: 'Corpo', position: [0, m.hh, m.tempo < 1 ? -5 : -2], rotation: [90, 0, 0] },
     { name: 'cauda', type: 'tail', bone: 'Cauda:last', position: [0, 0, -m.tailLen - m.tipLen] },
   ],
   collision: {
@@ -4601,8 +5352,9 @@ const DRAGON = {
       asas: (mesh, path, segs) => segs.some((s) => /^AntebracoAsa[DE]$/.test(s)) && !segs.some((s) => /^Mao[DE]$/.test(s)),
     },
     pairs: [['cabeca', 'corpo'], ['cabeca', 'patasFrente'], ['cabeca', 'asas'], ['cabeca', 'cauda'], ['cauda', 'patasTras'], ['cauda', 'corpo'], ['cauda', 'asas'], ['patasFrente', 'patasTras']],
+    weapons: ['cabeca', 'corpo'],
   },
-  clips: [{ name: 'base', create: baseClips }],
+  clips: [{ name: 'base', create: withWeapons(baseClips) }],
 };
 
 /** Configurações prontas: `createCreature('dragon', DRAGON_PRESETS.fire)`. */
@@ -4936,7 +5688,7 @@ function solve(m, R, p) {
 }
 
 /** @param {import('guigo-voxel-rig').RigClipContext} ctx */
-function baseClips({ clip, m }) {
+function baseClips({ clip, m, weapons }) {
   const R = restPose(m), W = m.weight, s = m.hl / 14;                      // s: escala dos deslocamentos (1 = médio)
   /** Grava `pose(t)` a 30 quadros/s. */
   const bake = (name, duration, pose, loop = true, data = {}) => {
@@ -5011,6 +5763,20 @@ function baseClips({ clip, m }) {
       wing: m.wyvern ? null : wingAt(track([[0, 0], [wind, 0.2], [hit, 0.05, 'in'], [end, 0]])(t)),
     };
   }, false, { impact: bite.hit });
+
+  // ---------- corte com a arma na boca: a cabeça vai para o lado da lâmina e varre para a frente e para o outro lado ----------
+  const cut = { wind: 0.4 * K, hit: 0.4 * K + hold + 0.13 * (0.7 + 0.3 * K), end: 1.3 * K + 0.1 };
+  const Slash = () => bake('Attack', cut.end, (t) => {
+    const { wind, hit, end } = cut, go = wind + hold, stop = hit + 0.05 + 0.03 * K, thru = stop + 0.14 * K;
+    const seq = (v, a, b, c = b) => track([[0, v], [wind, a], [go, a], [hit, b, 'in'], [stop, b], [thru, c, 'out'], [end, v]])(t);
+    const yaw = track([[0, 0], [wind, -1], [go, -1.06, 'linear'], [hit, 1, 'in'], [stop, 1.06, 'linear'], [thru, 1.5, 'out'], [end, 0]]);
+    return {
+      body: seq([0, 0, 0], [0, -1.2 * s, -2.6 * s], [0, -1.5 * s, 3.6 * s]), turn: [seq(0, -4, 4), 5 * yaw(t), 0],
+      neck: seq(NECK.rest, coil(-92, -10), m.tempo < 1 ? [-50, -14] : [-40, -4]), neckYaw: (k) => (6 + 34 * k) * yaw(t - 0.03 * (1 - k)), head: seq([NECK.head, 0, 0], [0, -58, 10], [8, 58, -4], [6, 84, -8]),
+      tailLift: (k) => 12 * k * seq(0, 1, 0), tailYaw: (k) => -14 * k * yaw(t - 0.1 * k),
+      wing: m.wyvern ? null : wingAt(seq(0, 0.2, 0.06)),
+    };
+  }, false, { impact: cut.hit });
 
   // ---------- golpe de cauda: arma de um lado e varre para o outro ----------
   const lash = { wind: 0.45 * K, hit: 0.45 * K + hold + 0.17 * (0.6 + 0.4 * K), end: 1.35 * K + 0.1 };
@@ -5087,7 +5853,7 @@ function baseClips({ clip, m }) {
     };
   }, false);
 
-  const clips = { Idle, Walk, Run, Attack, TailAttack, Breath, Hit, Death };
+  const clips = { Idle, Walk, Run, Attack: weapons.boca ? Slash() : Attack, TailAttack, Breath, Hit, Death };
   // ---------- voar: bate as asas no lugar; a subida é meio dobrada ----------
   if (m.wings) {
     const T4 = 0.95 * (0.3 + 0.7 * K), down = 0.56;
@@ -5244,15 +6010,16 @@ const BIRD = {
 
   sockets: ({ m }) => [
     { name: 'boca', type: 'mouth', bone: 'Cabeca', position: [0, m.beakY, m.z1 + m.beakLen] },
-    { name: 'garraD', type: 'claw', bone: 'PeD', position: [0, -1, m.ft], side: 'right' },
-    { name: 'garraE', type: 'claw', bone: 'PeE', position: [0, -1, m.ft], side: 'left' },
-    { name: 'costas', type: 'back', bone: 'Corpo', position: [0, m.bh, 0] },
+    { name: 'garraD', type: 'claw', bone: 'PeD', position: [-0.13, 0.32, m.ft - 1.4], side: 'right' },
+    { name: 'garraE', type: 'claw', bone: 'PeE', position: [0.13, 0.32, m.ft - 1.4], side: 'left' },
+    { name: 'costas', type: 'back', bone: 'Corpo', position: [0, m.bh, Math.min(-Math.round(m.bl * 0.3), m.bl - m.hw - 12)], rotation: [90, 0, 0] },
   ],
   collision: {
     groups: { cabeca: ['Cabeca'], corpo: { only: ['Corpo'] }, cauda: ['Cauda'], asas: ['AsaD', 'AsaE'], pernas: ['CoxaD', 'CoxaE'] },
     pairs: [['cabeca', 'corpo'], ['cabeca', 'asas'], ['cabeca', 'pernas'], ['asas', 'cauda'], ['asas', 'pernas'], ['pernas', 'cauda']],
+    weapons: ['cabeca', 'corpo'],
   },
-  clips: [{ name: 'base', create: baseClips }],
+  clips: [{ name: 'base', create: withWeapons(baseClips) }],
 };
 
 
@@ -5449,7 +6216,9 @@ const lerpArr = (a, b, u) => a.map((v, i) => v + (b[i] - v) * u);
 function author(ctx) {
   const { root, chains, clip, has } = ctx;
   const bone = new Map(), rest = new Map(), meshes = [];
+  const held = (o) => { for (let b = o; b && b !== root; b = b.parent) if (b.name.startsWith('Encaixe_')) return true; return false; };   // as armas não apoiam ninguém
   root.traverse((o) => {
+    if (held(o)) return;
     if (o.isMesh) meshes.push({ mesh: o, pos: o.geometry.getAttribute('position').array });
     else if (o.name && o !== root) { bone.set(o.name, o); rest.set(o.name, o.quaternion.clone()); }
   });
@@ -5627,6 +6396,7 @@ function makeClips(ctx, a) {
     clips.Idle = once('Idle', 4.4, merged, { loop: true });
   }
 
+  const talons = !!(ctx.weapons.garraD || ctx.weapons.garraE);   // com armas nas garras, o pé não ergue a ponta contra a barriga
   // ---- Walk e Run: passada em duas pernas, cabeça que vai e vem ----
   const gait = (name, dur, { reach, lift, lean, stance, bob, head, wingOpen = 0, hop = 0 }) => loop(name, dur, (u) => {
     const P = neutral();
@@ -5634,7 +6404,7 @@ function makeClips(ctx, a) {
       const f = (u + phase) % 1;
       let hip, knee, toe = 0;
       if (f < stance) { const s = f / stance; hip = -reach + 2 * reach * s; knee = 0; }
-      else { const s = (f - stance) / (1 - stance), e = smooth(s); hip = reach - 2 * reach * e; knee = lift * sin(Math.PI * s); toe = -30 * sin(Math.PI * s); }
+      else { const s = (f - stance) / (1 - stance), e = smooth(s); hip = reach - 2 * reach * e; knee = (talons ? 0.6 : 1) * lift * sin(Math.PI * s); toe = (talons ? 14 : -30) * sin(Math.PI * s); }
       return [key, leg(hip, knee, toe, lean)];
     });
     for (const [key, v] of legs) P[key] = v;
@@ -5651,7 +6421,8 @@ function makeClips(ctx, a) {
 
   // ---- Fly e Glide ----
   const dFly = [0.4, 0.55, 0.75, 1][k];
-  const tuck = (extra = 0) => [...leg(48 + extra, 60, 0)];
+  // com armas nas garras, os pés vão mais baixos e com as pontas para baixo
+  const tuck = (extra = 0) => [...(talons ? (ctx.m.shank < 5 ? leg(4 + extra, 10, 52) : leg(28 + extra, 40, 32)) : leg(48 + extra, 60, 0))];
   const flyPose = (u, L0) => {
     const P = neutral(), s = sin(TAU * u), flex = Math.max(0, cos(TAU * u)), c = cos(TAU * u);
     P.wing = wingPose(
@@ -5700,7 +6471,7 @@ function makeClips(ctx, a) {
     const lean = 12 - k;
     const strikePose = (p) => ({ ...neutral(), body: [lean, 0, 0], neck: [p, 0, 0], head: [-p * 0.3, 0, 0], jaw: [0], legD: leg(0, 0, 0, lean), legE: leg(0, 0, 0, lean), z: [2.5] });
     // maior mergulho do pescoço em que o bico não fica abaixo dos pés (o corpo não precisa subir)
-    const p = a.fit((v) => { const P = strikePose(v); return a.lowestOf(P, headOnly) >= a.lowestOf(P, legsOnly) - 0.02; }, 0, 48);
+    const p = a.fit((v) => { const P = strikePose(v); return a.lowestOf(P, headOnly) >= a.lowestOf(P, legsOnly) + (talons ? 5 : -0.02); }, 0, 48);
     const back = [-24, 0, 0], open = wingPose([0, 8, 22], [0, 6, 14], [0, 4, 8]);
     clips.Attack = once('Attack', dur, [
       { t: 0.22 * f, ease: 'inOut', body: [-6, 0, 0], neck: back, head: [12, 0, 0], jaw: [12], wing: open, tail: [14, 0, 0], z: [-1] },
@@ -5711,18 +6482,32 @@ function makeClips(ctx, a) {
       { t: imp + 0.2 * f, ease: 'inOut', body: [0, 0, 0], neck: [-4, 0, 0], head: [0, 0, 0], jaw: [0], z: [0], wing: [...a.WING_REST], tail: [0, 0, 0], legD: [0, 0, 0], legE: [0, 0, 0] },
     ]);
     clips.Attack.userData.impact = imp;
+    // arma no bico: vira a cabeça para o lado da lâmina e corta em arco, para a frente e para o outro lado
+    if (ctx.weapons.boca) {
+      const hit = 0.42 * f, still = [...a.WING_REST], step = leg(0, 0, 0, 8);
+      clips.Attack = once('Attack', dur + 0.1 * f, [
+        { t: 0.26 * f, ease: 'inOut', body: [-6, -8, 0], neck: [-14, -24, 0], head: [6, -36, 8], wing: open, tail: [12, 4, 0], z: [-1.2] },
+        { t: 0.33 * f, ease: 'linear', body: [-7, -9, 0], neck: [-15, -26, 0], head: [6, -38, 9], z: [-1.4] },
+        { t: hit, ease: 'in', body: [8, 7, 0], neck: [10, 20, 0], head: [-6, 32, -4], z: [2.5], legD: step, legE: step, wing: open, tail: [-4, -4, 0] },
+        { t: hit + 0.07 * f, ease: 'linear', body: [8, 8, 0], neck: [10, 22, 0], head: [-6, 35, -4], z: [2.6] },
+        { t: hit + 0.19 * f, ease: 'out', body: [6, 10, 0], neck: [6, 32, 0], head: [-4, 48, -6], z: [2.2] },
+        { t: hit + 0.42 * f, ease: 'inOut', body: [0, 0, 0], neck: [-2, 4, 0], head: [0, 5, 0], z: [0], wing: still, tail: [0, 0, 0], legD: [0, 0, 0], legE: [0, 0, 0] },
+      ]);
+      clips.Attack.userData.impact = hit;
+    }
   }
 
   // ---- ClawAttack: golpe de garras com as asas abertas ----
   {
     const f = [0.95, 1.1, 1.25, 1.45][k], dur = 1.2 * f, imp = 0.52 * f;
     const spread = wingPose([0, 6, 30], [0, 4, 20], [0, 3, 14]), high = wingPose([0, 8, 66], [0, 6, 50], [0, 4, 36]), low = wingPose([0, 6, -12], [0, 4, -6], [0, 3, -4]);
-    const pull = leg(34, 74, -14, -18), thrust = leg(-62, 26, 50, -28);
+    const pull = talons ? (ctx.m.shank < 5 ? leg(-8, 6, 24, -18) : leg(6, 34, 14, -18)) : leg(34, 74, -14, -18);
+    const thrust = talons ? leg(-62, 26, 6, -28) : leg(-62, 26, 50, -28), near = leg(-30, 52, talons ? 0 : 20, -24), after = leg(-48, 22, talons ? 4 : 36, -20);   // armada: o pé fica na horizontal e a ponta vai à frente
     clips.ClawAttack = once('ClawAttack', dur, [
       { t: 0.3 * f, ease: 'inOut', body: [-18, 0, 0], neck: [-10, 0, 0], head: [8, 0, 0], wing: high, legD: pull, legE: pull, y: [4], air: [1], tail: [-14, 0, 0], jaw: [10] },
-      { t: imp - 0.05 * f, ease: 'in', body: [-24, 0, 0], neck: [6, 0, 0], head: [6, 0, 0], wing: spread, legD: leg(-30, 52, 20, -24), legE: leg(-30, 52, 20, -24), y: [5], air: [1], tail: [-8, 0, 0] },
+      { t: imp - 0.05 * f, ease: 'in', body: [-24, 0, 0], neck: [6, 0, 0], head: [6, 0, 0], wing: spread, legD: near, legE: near, y: [5], air: [1], tail: [-8, 0, 0] },
       { t: imp, ease: 'out', body: [-30, 0, 0], neck: [12, 0, 0], head: [10, 0, 0], wing: low, legD: thrust, legE: thrust, y: [5], air: [1], jaw: [24], tail: [-18, 0, 0] },
-      { t: imp + 0.15 * f, ease: 'inOut', body: [-20, 0, 0], wing: spread, legD: leg(-48, 22, 36, -20), legE: leg(-48, 22, 36, -20), y: [4.5], air: [1], jaw: [6] },
+      { t: imp + 0.15 * f, ease: 'inOut', body: [-20, 0, 0], wing: spread, legD: after, legE: after, y: [4.5], air: [1], jaw: [6] },
       { t: imp + 0.4 * f, ease: 'inOut', body: [-6, 0, 0], wing: low, legD: leg(-8, 6, 0, -6), legE: leg(-8, 6, 0, -6), y: [1.5], air: [1], neck: [0, 0, 0], head: [0, 0, 0], jaw: [0], tail: [0, 0, 0] },
     ]);
     clips.ClawAttack.userData.impact = imp;
@@ -5740,15 +6525,17 @@ function makeClips(ctx, a) {
   // ---- Death: cai de lado, as pernas encolhem e as asas ficam soltas ----
   {
     const flare = wingPose([0, 10, 44], [0, 8, 30], [0, 6, 20]), slack = [...WING_REST]; slack[2] += 12; slack[8] += 6;
-    const curled = leg(-54, 46, -10, 0);
-    clips.Death = once('Death', 1.8, [
+    const curled = talons ? leg(-22, 24, 6, 0) : leg(-54, 46, -10, 0);
+    // com arma no bico, cai para o lado contrário ao da lâmina
+    const side = (keys) => (ctx.weapons.boca ? keys.map((q) => ({ ...q, ...Object.fromEntries(['body', 'neck', 'head'].filter((n) => q[n]).map((n) => [n, [q[n][0], -q[n][1], -q[n][2]]])) })) : keys);
+    clips.Death = once('Death', 1.8, side([
       { t: 0.12, ease: 'out', body: [-10, 0, 0], neck: [-14, 0, 0], head: [-6, 0, 0], jaw: [30], wing: flare, tail: [16, 0, 0], y: [1.2], air: [1] },
       { t: 0.5, ease: 'in', body: [-4, 8, 52], neck: [-14, 0, 22], head: [0, 0, 16], jaw: [14], wing: flare, legD: curled, legE: curled, y: [3], air: [1], z: [-1.5] },
       { t: 0.68, ease: 'in', body: [0, 12, 92], neck: [-6, 0, 32], head: [0, 6, 20], jaw: [20], wing: slack, y: [0], air: [0], z: [-3] },
       { t: 0.82, ease: 'out', body: [0, 12, 88], neck: [-4, 0, 30], head: [0, 6, 18], jaw: [30], y: [1.4], air: [0] },
       { t: 1.0, ease: 'in', body: [0, 12, 91], neck: [-4, 0, 34], head: [0, 8, 22], jaw: [22], y: [0], air: [0], wing: slack },
       { t: 1.35, ease: 'inOut', body: [0, 12, 91], jaw: [14], tail: [4, 10, 0] },
-    ], { hold: true });
+    ]), { hold: true });
   }
 
   return clips;
@@ -6122,8 +6909,9 @@ const SERPENT = {
   collision: {
     groups: { ...BODY_GROUPS, cabeca: ['Cabeca'] },
     pairs: bandPairs,
+    weapons: ['cabeca', 'corpo'],
   },
-  clips: [{ name: 'base', create: serpentClips }],
+  clips: [{ name: 'base', create: withWeapons(serpentClips) }],
 };
 function jawTop(m) { return m.jh - m.R0; }
 
@@ -6222,7 +7010,7 @@ function shapeOf(m) {
 const restRot = (m) => shapeOf(m).restRot;
 
 /** @param {import('guigo-voxel-rig').RigClipContext} ctx */
-function serpentClips({ clip, chains, has, m, cfg }) {
+function serpentClips({ clip, chains, has, m, cfg, weapons }) {
   const L = m.L, F = m.F;
   const { n, iR, iH, Rn, raised, along, sHead, parentOf, blank, raise, sway, limit, lowest, ground, guard, lim, restRot: rr } = shapeOf(m);
   const spine = [...chains.Cauda].reverse().concat('Corpo', chains.Frente, 'Cabeca');   // da ponta à cabeça
@@ -6342,6 +7130,40 @@ function serpentClips({ clip, chains, has, m, cfg }) {
   }, false), false);
   Attack.userData.impact = impact;
 
+  // ----- Attack com arma na boca: recolhe virada para o lado da lâmina e o bote vira um corte em arco -----
+  const Slash = () => {
+    const turned = (P, yaw, headYaw) => { for (let q = 0; q < n; q++) if (raised(q)) P.yaw[q] = yaw * along(q) ** 1.3 + (q === iH ? headYaw : 0); P.jaw = 0; P.tp = 0; return P; };
+    const wind = (k) => turned(pullPose(), -46 * k, -26 * k), hit = (yaw, headYaw) => turned(strikePose(), yaw, headYaw);
+    const keys = [
+      { t: 0, P: g0 }, { t: 0.45, P: wind(1), ease: 'inOut' }, { t: 0.6, P: wind(1.08), ease: 'linear' },
+      { t: 0.75, P: hit(24, 30), ease: 'in' }, { t: 0.83, P: hit(27, 33), ease: 'linear' }, { t: 0.98, P: hit(46, 48), ease: 'out' },
+      { t: atkD, P: g0, ease: 'inOut' },
+    ];
+    const c = clip('Attack', atkD, sample(atkD, 60, (u, t) => between(keys, t), false), false);
+    c.userData.impact = 0.75;
+    return c;
+  };
+
+  // ----- TailAttack (só com arma na cauda): a cauda recua para a direita, sai do chão e varre por trás até a frente -----
+  const TailLash = () => {
+    const dur = 1.5, hit = 0.78, T = iR;
+    /** Cauda erguida `up` graus, com o rumo aberto em `turn` graus da raiz à ponta (positivo = para a direita da serpente). */
+    const lash = (turn, up, body = 0) => {
+      const P = guard(0), k = (q) => (iR - q) / T;
+      for (let q = 0; q < iR; q++) { P.yaw[q] = turn * sstep(0.2, 0.85, k(q)) + body; P.elev[q] = -up * bump(k(q), 0, 0.36); }   // sobe junto do corpo, nivela e só então dobra
+      P.yaw[iR] += body;
+      return P;
+    };
+    const keys = [
+      { t: 0, P: g0 }, { t: 0.45, P: lash(48, 26, -8), ease: 'inOut' }, { t: 0.56, P: lash(52, 28, -9), ease: 'linear' },
+      { t: hit, P: lash(-145, 30, 14), ease: 'in' }, { t: hit + 0.08, P: lash(-150, 30, 14), ease: 'linear' }, { t: hit + 0.22, P: lash(-172, 30, 12), ease: 'out' }, { t: hit + 0.46, P: lash(-50, 28, 4), ease: 'inOut' },
+      { t: dur, P: g0, ease: 'inOut' },
+    ];
+    const c = clip('TailAttack', dur, sample(dur, 60, (u, t) => between(keys, t), false), false);
+    c.userData.impact = hit;
+    return c;
+  };
+
   // ----- Coil: enrola e fica em guarda (em laço) -----
   const Rc = clamp(Math.round(n * 0.31), 6, Math.min(Rn, F + 1));
   const coil = (() => {
@@ -6416,7 +7238,7 @@ function serpentClips({ clip, chains, has, m, cfg }) {
     return P;
   }, false), false);
 
-  return { Idle, Walk, Run, Attack, Coil, Hit, Death };
+  return { Idle, Walk, Run, Attack: weapons.boca ? Slash() : Attack, ...(weapons.cauda ? { TailAttack: TailLash() } : {}), Coil, Hit, Death };
 }
 return { SERPENT_PRESETS, SERPENT };
 })();
@@ -6536,12 +7358,13 @@ const OCTOPUS = {
   })),
   collision: {
     groups: {
-      manto: ['Manto'],
+      manto: ['Manto'], corpo: { only: ['Corpo'] },
       tentaculos: [...LETTERS].map((L) => 'Tentaculo' + L),
     },
     pairs: [['tentaculos', 'manto']],
+    weapons: ['manto', 'corpo'],
   },
-  clips: [{ name: 'base', create: octopusClips }],
+  clips: [{ name: 'base', create: withWeapons(octopusClips) }],
 };
 
 // ======================================================================================
@@ -6682,25 +7505,30 @@ function makeProbe(root) {
 }
 
 /** @param {import('guigo-voxel-rig').RigClipContext} ctx */
-function octopusClips({ clip, chains, m, cfg, root }) {
+function octopusClips({ clip, chains, m, cfg, root, weapons }) {
   const N = cfg.tentacles, lowest = makeProbe(root);
   const T = Array.from({ length: N }, (_, k) => {
     const th = m.theta[k];
-    return { k, theta: th, s: Math.sin(th * RAD), c: Math.cos(th * RAD), base: 'Base' + LETTERS[k], chain: chains['Tentaculo' + LETTERS[k]] };
+    return { k, theta: th, s: Math.sin(th * RAD), c: Math.cos(th * RAD), base: 'Base' + LETTERS[k], chain: chains['Tentaculo' + LETTERS[k]], armed: !!weapons['tentaculo' + (k + 1)], shield: weapons['tentaculo' + (k + 1)]?.archetype === 'shield' };
   });
   const front = [...T].sort((a, b) => Math.abs(a.theta) - Math.abs(b.theta) || a.k - b.k);
-  const attackers = N % 2 ? front.slice(0, 1) : front.slice(0, 2);
+  // armado, atacam os tentáculos com arma da frente e dos lados, aos pares, do meio para fora (um par logo depois do outro)
+  const blades = front.filter((tt) => tt.armed && !tt.shield && Math.abs(tt.theta) <= 100);   // o escudo fica em guarda
+  const attackers = blades.length ? blades : front.filter((tt) => !tt.shield).slice(0, N % 2 ? 1 : 2);
   const hasFins = cfg.fins;
 
   /**
    * Põe um tentáculo na pose: `pitch` (graus para cima) e `yaw` no osso de giro; `up(t, i, n)` curva cada junta para cima e
    * `side(t, i, n)` para o lado.
    */
-  const arm = (p, tt, pitch, yaw, up, side) => {
-    p[tt.base] = [-pitch, yaw, 0];
-    Object.assign(p, chainPose(tt.chain, (t, i, n) => [-up(t, i, n), side(t, i, n), 0]));
+  const arm = (p, tt, pitch, yaw, up, side, hold = tt.armed ? 1 : 0) => {
+    const calm = 1 - 0.75 * hold;   // em guarda, ele balança menos
+    p[tt.base] = [-pitch * calm, yaw * calm, 0];
+    // com arma: a base continua no chão e o resto se ergue com ela em guarda (`hold`: quanto)
+    const raise = (i, n) => (hold && i ? hold * HOLD / (n - 1) : 0);
+    Object.assign(p, chainPose(tt.chain, (t, i, n) => [-up(t, i, n) * calm - raise(i, n), side(t, i, n) * calm, 0]));
   };
-  const zero = () => 0;
+  const zero = () => 0, HOLD = 76;
   /** Compensação do giro do corpo (rx, rz, graus) nos tentáculos: eles seguem no chão mesmo com a cabeça inclinada. */
   const level = (tt, rx, rz) => rx * tt.c - rz * tt.s;
   const frame = (t, p, lift = 0, { z = 0, sink = 0 } = {}) => ({ t, y: -lowest(p, sink) + lift * VOXEL, z, p, sink });
@@ -6747,8 +7575,8 @@ function octopusClips({ clip, chains, m, cfg, root }) {
     fins(p, 28 * Math.sin(2 * w));
     for (const tt of T) {
       const wave = (s, i) => (4 + 10 * s) * Math.sin(w * 2 - 0.9 * i + tt.k);
-      if (bundle) arm(p, tt, 16 - 6 * c, -tt.theta * (0.62 + 0.33 * c), (s) => 3 * s * (1 - c), wave);
-      else arm(p, tt, -(88 - 30 * (1 - c)), 0, (s) => (1 - c) * 6 * s, wave);
+      if (bundle) arm(p, tt, 16 - 6 * c, -tt.theta * (0.62 + 0.33 * c), (s) => 3 * s * (1 - c), wave, 0);
+      else arm(p, tt, -(88 - 30 * (1 - c)), 0, (s) => (1 - c) * 6 * s, wave, 0);
     }
     return frame(t, p, 6 + 1.2 * c);
   }), true);
@@ -6758,17 +7586,22 @@ function octopusClips({ clip, chains, m, cfg, root }) {
   // pose é segurada por 4 quadros (a 60 por segundo) antes de recuperar.
   const aTA = 0.42, aWhip = 0.11, aLag = 0.05, attackDur = 1.2, n = m.n;
   const impact = aTA + aLag * (n - 1) / n + aWhip, aHold = impact + 0.07;
+  const pairOf = (tt) => (blades.length ? Math.floor(attackers.indexOf(tt) / 2) : 0), last = blades.length ? pairOf(attackers[attackers.length - 1]) : 0, aPair = 0.16;
   const reachLen = m.len.reduce((a, b) => a + b, 0), reachPitch = Math.asin(Math.min(0.75, 9 / reachLen)) / RAD;
-  const Attack = clip('Attack', attackDur, sample(attackDur, 60, (t) => {
-    const coil = sm(t / aTA), rec = sm((t - aHold) / (attackDur - aHold));
-    const strike = (i) => sm((t - aTA - aLag * i / n) / aWhip);
+  const Attack = clip('Attack', attackDur + aPair * last, sample(attackDur + aPair * last, 60, (t) => {
+    const coil = sm(t / aTA), rec = sm((t - aHold - aPair * last) / (attackDur - aHold));
+    const strike = (i, late = 0) => sm((t - late - aTA - aLag * i / n) / aWhip);
     const lunge = strike(0) * (1 - rec);
     const p = { Manto: [-10 * coil + 14 * lunge, 0, 0] };
     const bodyRx = -7 * coil * (1 - strike(0)) + 12 * lunge;
     p.Corpo = [bodyRx, 0, 0];
     fins(p, 12 * coil);
     for (const tt of T) {
-      if (attackers.includes(tt)) {
+      if (blades.includes(tt)) {   // golpe de cima para baixo: o tentáculo arma por cima e se estica com a lâmina na horizontal
+        const late = aPair * pairOf(tt), cocked = (i) => coil * (1 - strike(i, late)), ext = (i) => strike(i, late) * (1 - rec), rise = Math.min(58, 1.5 * reachPitch);
+        arm(p, tt, 26 * cocked(0) + rise * ext(0) + level(tt, bodyRx, 0) * (1 - ext(0)), -tt.theta * (Math.abs(tt.theta) > 30 ? 0.5 : 0) * ext(0),
+          (s, i) => (64 / n) * cocked(i) - (i ? rise / (n - 1) : 0) * ext(i), (s, i) => 5 * cocked(i) * Math.sin(i), Math.max(1 - coil, rec));
+      } else if (attackers.includes(tt)) {
         const cocked = (i) => (t < aTA ? coil : 1 - strike(i)), ext = (i) => strike(i) * (1 - rec);
         // esticado: a base sobe até a altura do alvo e as juntas ficam retas
         arm(p, tt, 48 * cocked(0) + reachPitch * ext(0) + level(tt, bodyRx, 0) * (1 - lunge), 0,
@@ -6780,9 +7613,10 @@ function octopusClips({ clip, chains, m, cfg, root }) {
     return frame(t, p, 0, { z: 4 * lunge * VOXEL });
   }), false);
   Attack.userData.impact = Number(impact.toFixed(4));
+  if (last) Attack.userData.impacts = Array.from({ length: last + 1 }, (_, j) => Number((impact + aPair * j).toFixed(4)));   // um por par
 
   // ---------------------------------------------------------------- Grab: envolve o alvo à frente e segura
-  const grabDur = 1.8, grabbers = front.slice(0, Math.min(4, Math.max(2, Math.floor(N / 2))));
+  const grabDur = 1.8, free = front.filter((tt) => !tt.armed), grabbers = (free.length > 1 ? free : front).slice(0, Math.min(4, Math.max(2, Math.floor(N / 2))));
   const wrapJoint = Math.min(62, 300 / (n * 0.65));
   const Grab = clip('Grab', grabDur, sample(grabDur, 30, (t) => {
     const reach = sm(t / 0.55), wrap = sm((t - 0.5) / 0.55), squeeze = t > 1.1 ? 1.5 * Math.sin((t - 1.1) * 7) * sm((t - 1.1) / 0.2) : 0;
@@ -6820,7 +7654,7 @@ function octopusClips({ clip, chains, m, cfg, root }) {
     for (const tt of T) {
       const r = hash(tt.k, 3, 5), sg = r < 0.5 ? 1 : -1, ph = hash(tt.k, 9, 1) * TAU;
       arm(p, tt, level(tt, rx, rz) + 3 * shudder, sg * (10 + 22 * r) * d,
-        (s) => -2 * d, (s, i) => sg * (8 + 20 * r) * d * (0.3 + 1.3 * s * s) + d * 9 * s * Math.sin(ph + 2.2 * t - 0.8 * i) * (1 - 0.6 * settle));
+        (s) => -2 * d, (s, i) => sg * (8 + 20 * r) * d * (0.3 + 1.3 * s * s) + d * 9 * s * Math.sin(ph + 2.2 * t - 0.8 * i) * (1 - 0.6 * settle), tt.armed ? 1 - d : 0);
     }
     return frame(t, p, 0, { sink });
   });

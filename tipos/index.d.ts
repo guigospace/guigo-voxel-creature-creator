@@ -8,3 +8,4 @@ export type Creature = import("./creature.js").Creature;
 export type CreatureOptions = import("./creature.js").CreatureOptions;
 export type CreatureWithLOD = import("./lod.js").CreatureWithLOD;
 export { CREATURE_TYPES, creatureType, registerCreatureType, normalizeCreature, createCreature } from "./creature.js";
+export { equipWeapons, SOCKET_ARCHETYPES, acceptedArchetypes, weaponsForSocket } from "./weapons.js";

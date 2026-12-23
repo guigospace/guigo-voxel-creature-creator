@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cachorro com espada na boca</title>
+<!-- Precisa de um servidor na raiz do repositório (ex.: npx serve): abra /exemplos/cachorro-com-espada.html -->
+<script type="importmap">
+{ "imports": {
+  "three": "/node_modules/three/build/three.module.js",
+  "three/addons/": "/node_modules/three/examples/jsm/",
+  "guigo-voxel-engine": "/node_modules/guigo-voxel-engine/src/index.js",
+  "guigo-voxel-rig": "/node_modules/guigo-voxel-rig/src/index.js",
+  "guigo-voxel-rig/basic-weapons": "/node_modules/guigo-voxel-rig/src/basicWeapons.js",
+  "guigo-voxel-creature-creator": "/src/index.js"
+} }
+</script>
+<style>
+  body { margin: 0; background: #2b2e38; color: #e6e1d6; font: 15px system-ui, sans-serif; overflow: hidden; }
+  form { position: fixed; left: 12px; top: 12px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  select, button { font: inherit; padding: 5px 9px; }
+</style>
+</head>
+<body>
+<form onsubmit="return false">
+  <label>Animação <select id="clipe"></select></label>
+  <label>Arma na boca <select id="arma"></select></label>
+  <button type="button" id="atacar">Atacar</button><output id="aviso"></output>
+</form>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { createCreature, equipWeapons, weaponsForSocket, QUADRUPED_PRESETS } from 'guigo-voxel-creature-creator';
+
+// 1. a criatura, com a arma na configuração (vai junto no JSON salvo)
+const dog = createCreature('quadruped', { ...QUADRUPED_PRESETS.dog, weapons: { boca: { id: 'sword1H' } } });
+const mixer = new THREE.AnimationMixer(dog.group);
+
+const cena = new THREE.Scene(); cena.background = new THREE.Color('#2b2e38'); cena.add(dog.group);
+cena.add(new THREE.HemisphereLight('#dfe8ff', '#6b6257', 1.7));
+const sol = new THREE.DirectionalLight('#fff4e0', 2.6); sol.position.set(-2.4, 5, 4); sol.castShadow = true; sol.shadow.normalBias = 0.01;
+Object.assign(sol.shadow.camera, { left: -2, right: 2, top: 2, bottom: -2 }); cena.add(sol);
+const chao = new THREE.Mesh(new THREE.CircleGeometry(4, 48), new THREE.MeshStandardMaterial({ color: '#4a4f5c' })); chao.rotation.x = -Math.PI / 2; chao.receiveShadow = true; cena.add(chao);
+const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 50); camera.position.set(-1.2, 1, 2.4);
+const render = new THREE.WebGLRenderer({ antialias: true }); render.shadowMap.enabled = true; document.body.append(render.domElement);
+const giro = new OrbitControls(camera, render.domElement); giro.target.set(0, 0.3, 0.1);
+const medir = () => { render.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); }; medir(); addEventListener('resize', medir);
+
+const $ = (id) => document.getElementById(id), opcoes = (el, lista, atual) => el.replaceChildren(...lista.map(([v, t]) => new Option(t, v, v === atual, v === atual)));
+let acao = null, contato = null;
+function tocar(nome) {
+  const clip = dog.clips[nome], nova = mixer.clipAction(clip);
+  if (acao) acao.stop();
+  nova.reset(); nova.setLoop(clip.userData.loop ? THREE.LoopRepeat : THREE.LoopOnce); nova.clampWhenFinished = true; nova.play();
+  acao = nova; contato = clip.userData.impact ?? null; $('clipe').value = nome;
+}
+mixer.addEventListener('finished', () => { if (['Attack', 'Hit', 'Jump'].includes(acao.getClip().name)) tocar('Idle'); });
+opcoes($('clipe'), Object.keys(dog.clips).map((n) => [n, n]), 'Idle');
+opcoes($('arma'), [['', 'Nenhuma'], ...weaponsForSocket('mouth').map((id) => [id, id])], 'sword1H');
+$('clipe').onchange = () => tocar($('clipe').value);
+$('atacar').onclick = () => tocar('Attack');
+// 2. a troca em jogo: a animação continua do ponto em que estava
+$('arma').onchange = () => { const r = equipWeapons(dog, { boca: $('arma').value || null }, { mixer }); acao = r.actions.get(acao) || acao; };
+
+const relogio = new THREE.Clock();
+render.setAnimationLoop(() => {
+  const antes = acao.time; mixer.update(Math.min(relogio.getDelta(), 0.1));
+  // 3. o instante do contato: aqui o jogo aplicaria o golpe
+  if (contato !== null && antes < contato && acao.time >= contato) { $('aviso').textContent = `contato em ${contato} s`; setTimeout(() => { $('aviso').textContent = ''; }, 500); }
+  giro.update(); render.render(cena, camera);
+});
+tocar(new URLSearchParams(location.search).get('clipe') || 'Idle');
+</script>
+</body>
+</html>

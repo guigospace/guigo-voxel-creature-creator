@@ -22,11 +22,12 @@ const isolados = libs.filter((l) => (l.startsWith('src/types/') && l !== 'src/ty
 const ALVOS = [
   { modelo: 'app/criaturas.src.html', saida: 'app/criaturas.html' },
   { modelo: 'exemplos/cena-criaturas.src.html', saida: 'exemplos/cena-criaturas.html' },
+  { modelo: 'exemplos/monstros.src.html', saida: 'exemplos/monstros.html', mais: ['exemplos/monstros.js', 'exemplos/humanoides.js'] },
 ];
 let status = 0;
 for (const a of ALVOS) {
   const args = ['ferramentas/montar.mjs', '--modelo', a.modelo, '--saida', a.saida,
-    '--colado', 'guigo-voxel-engine', '--colado', 'guigo-voxel-rig', ...isolados.flatMap((l) => ['--isolado', l]), ...libs.flatMap((l) => ['--lib', l]), ...process.argv.slice(2)];
+    '--colado', 'guigo-voxel-engine', '--colado', 'guigo-voxel-rig', '--colado', 'guigo-voxel-creature-creator', ...[...isolados, ...(a.mais || []).slice(0, 1)].flatMap((l) => ['--isolado', l]), ...[...libs, ...(a.mais || [])].flatMap((l) => ['--lib', l]), ...process.argv.slice(2)];
   const r = spawnSync(process.execPath, args, { stdio: 'inherit' });
   status ||= r.status ?? 1;
 }

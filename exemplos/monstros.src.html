@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="pt-BR"><head><meta charset="utf-8"><title>Galeria de monstros</title>
+<!-- GERADO: edite exemplos/monstros.src.html e rode  npm run montar  (o monstros.html abre direto do disco; o Three.js vem do CDN). -->
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#17141c;color:#e6e1d6;font:13px/1.4 system-ui,Segoe UI,sans-serif}
+  #vista{position:fixed;inset:0} #rotulos{position:fixed;inset:0;pointer-events:none;overflow:hidden}
+  #rotulos span{position:absolute;transform:translate(-50%,0);background:#000a;border-radius:6px;padding:2px 8px;font-size:12px;white-space:nowrap}
+  #barra{position:fixed;top:10px;left:50%;transform:translateX(-50%);display:flex;gap:6px;flex-wrap:wrap;justify-content:center;width:max-content;max-width:calc(100% - 20px)}
+  button{background:#241f2bee;color:inherit;border:1px solid #57496a;border-radius:7px;padding:6px 12px;font:inherit;cursor:pointer}
+  button:hover,button.on{border-color:#e8b931;color:#ffe49a}
+  #dica{position:fixed;bottom:10px;left:50%;transform:translateX(-50%);background:#000a;border-radius:6px;padding:4px 12px;color:#bdb5c8;text-align:center}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"}}</script>
+</head><body>
+<div id="vista"></div><div id="rotulos"></div><div id="barra"></div>
+<div id="dica">Clique num monstro para vê-lo de perto · arraste para girar · roda para aproximar</div>
+<script type="module">
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+// ===================== motor + rig + criaturas + monstros (embutidos) =====================
+__LIB__
+
+// ===================== galeria =====================
+{
+const $ = (id) => document.getElementById(id);
+const NOMES = { Idle: 'Parado', Walk: 'Andar', Attack: 'Atacar', Hit: 'Dano', Death: 'Morrer', Hide: 'Disfarçar (mímico)' };
+// nome, x, z, escala, como criar
+const doTipo = (nome) => { const [t, , c] = MONSTERS.find((m) => m[1] === nome); return () => createCreature(t, c); };
+const LISTA = [
+  ['Slime', -4.6, 4.6, 1, doTipo('Slime')],
+  ['Goblin', -2.7, 4.6, 1, 'goblin'],
+  ['Mímico', -0.7, 4.6, 1, doTipo('Mímico')],
+  ['Aranha gigante', 1.5, 4.6, 1, doTipo('Aranha gigante')],
+  ['Lobo atroz', 4.1, 4.6, 1.25, () => createCreature('quadruped', { ...QUADRUPED_PRESETS.wolf, fur: '55555F' })],
+  ['Esqueleto', -5.6, 0.9, 1, doTipo('Esqueleto guerreiro')],
+  ['Orc', -3.4, 0.9, 1, 'orc'],
+  ['Olho flutuante', -0.8, 0.9, 1.1, doTipo('Olho flutuante')],
+  ['Demônio', 2.2, 0.9, 1.1, 'demonio'],
+  ['Rei Slime', 5, 0.9, 1, doTipo('Rei Slime')],
+  ['Golem de pedra', -7, -4, 1.7, doTipo('Golem de pedra')],
+  ['Hidra', -2.1, -4.2, 1.6, doTipo('Hidra')],
+  ['Serpe', 3.2, -4, 1.6, () => createCreature('dragon', DRAGON_PRESETS.wyvern)],
+  ['Monstro marinho', 7.7, -3.6, 1.3, () => createCreature('octopus', OCTOPUS_PRESETS.kraken)],
+];
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.shadowMap.enabled = true; $('vista').appendChild(renderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x2a2633); scene.fog = new THREE.Fog(0x2a2633, 26, 60);
+const camera = new THREE.PerspectiveCamera(36, 1, 0.1, 200), controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true; controls.maxPolarAngle = Math.PI * 0.49;
+const GERAL = [new THREE.Vector3(0.2, 8.6, 14.6), new THREE.Vector3(0.2, 0.3, 0.4)];
+scene.add(new THREE.HemisphereLight(0xdfe4ff, 0x4a4038, 1.7));
+const sol = new THREE.DirectionalLight(0xffe2b8, 2.6); sol.position.set(7, 12, 9); sol.castShadow = true; sol.shadow.mapSize.set(2048, 2048); sol.shadow.normalBias = 0.02;
+Object.assign(sol.shadow.camera, { left: -11, right: 11, top: 11, bottom: -11, near: 1, far: 40 }); scene.add(sol);
+const chao = new THREE.Mesh(new THREE.CircleGeometry(60, 48), new THREE.MeshStandardMaterial({ color: 0x4b4a4f, roughness: 1 })); chao.rotation.x = -Math.PI / 2; chao.receiveShadow = true; scene.add(chao);
+function redimensionar() { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); }
+addEventListener('resize', redimensionar); redimensionar(); camera.position.copy(GERAL[0]); controls.target.copy(GERAL[1]);
+
+const monstros = [], REPETE = new Set(['Idle', 'Walk', 'Run', 'Hide']);
+let atual = 'Idle', alvo = null, foco = null;
+function tocar(m, nome) {
+  const clip = m.clips[nome] || m.clips.Idle, a = m.mixer.clipAction(clip), uma = !REPETE.has(clip.name);
+  a.setLoop(uma ? THREE.LoopOnce : THREE.LoopRepeat, Infinity); a.clampWhenFinished = uma; a.reset().play();
+  if (m.acao && m.acao !== a) { if (clip.name === 'Hide' || m.acao.getClip().name === 'Hide') m.acao.stop(); else m.acao.crossFadeTo(a, 0.15, false); }
+  m.acao = a; m.espera = 0;
+}
+function todos(nome) { atual = nome; for (const m of monstros) tocar(m, nome); document.querySelectorAll('#barra [data-anim]').forEach((b) => b.classList.toggle('on', b.dataset.anim === nome)); }
+for (const n of Object.keys(NOMES)) { const b = document.createElement('button'); b.textContent = NOMES[n]; b.dataset.anim = n; b.onclick = () => todos(n); $('barra').appendChild(b); }
+{ const b = document.createElement('button'); b.textContent = '⌂ Ver todos'; b.onclick = () => focar(null); $('barra').appendChild(b); }
+function focar(m) {
+  foco = m;
+  if (!m) { alvo = GERAL.map((v) => v.clone()); return; }
+  const c = m.centro, d = m.raio * 2.9 + 0.3; alvo = [new THREE.Vector3(c.x + d * 0.42, c.y + d * 0.28, c.z + d * 0.87), c.clone()];
+}
+for (const [nome, x, z, escala, de] of LISTA) {
+  let group, clips;
+  if (typeof de === 'string') {
+    const bytes = Uint8Array.from(atob(HUMANOIDS[de]), (c) => c.charCodeAt(0)), g = await new GLTFLoader().parseAsync(bytes.buffer, '');
+    group = g.scene; clips = Object.fromEntries(g.animations.map((c) => [c.name, c]));
+  } else { const c = de(); group = c.group; clips = c.clips; }
+  group.traverse((o) => { if (o.isMesh) { o.castShadow = o.receiveShadow = true; o.frustumCulled = false; } });
+  const pivo = new THREE.Group(); pivo.add(group); pivo.scale.setScalar(escala); pivo.position.set(x, 0, z); pivo.rotation.y = Math.atan2(-x, 14 - z) * 0.9 + (nome === 'Lobo atroz' || nome === 'Serpe' ? -0.75 : 0.18); scene.add(pivo);
+  const m = { nome, pivo, clips, mixer: new THREE.AnimationMixer(group) }; m.pivo.userData.monstro = m;
+  tocar(m, 'Idle'); m.mixer.update(Math.random() * 2); pivo.updateMatrixWorld(true);
+  const caixa = new THREE.Box3().setFromObject(pivo); m.centro = caixa.getCenter(new THREE.Vector3()); m.raio = caixa.getSize(new THREE.Vector3()).length() / 2;
+  m.rotulo = document.createElement('span'); m.rotulo.textContent = nome; $('rotulos').appendChild(m.rotulo); monstros.push(m);
+}
+todos('Idle');
+let baixo = null;
+renderer.domElement.addEventListener('pointerdown', (e) => { baixo = [e.clientX, e.clientY]; alvo = null; });
+renderer.domElement.addEventListener('wheel', () => { alvo = null; }, { passive: true });
+renderer.domElement.addEventListener('pointerup', (e) => {
+  if (!baixo || Math.hypot(e.clientX - baixo[0], e.clientY - baixo[1]) > 5) return;
+  const raio = new THREE.Raycaster(); raio.setFromCamera(new THREE.Vector2(e.clientX / innerWidth * 2 - 1, 1 - e.clientY / innerHeight * 2), camera);
+  const perto = monstros.map((m) => ({ m, p: raio.ray.intersectBox(new THREE.Box3().setFromObject(m.pivo), new THREE.Vector3()) })).filter((r) => r.p).sort((a, b) => a.p.distanceTo(camera.position) - b.p.distanceTo(camera.position))[0];
+  if (perto) focar(perto.m);
+});
+const relogio = new THREE.Clock(), v = new THREE.Vector3();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(relogio.getDelta(), 0.1);
+  for (const m of monstros) {
+    if (!galeria.parado) m.mixer.update(dt);
+    if (m.acao.paused && !galeria.parado && (m.espera += dt) > (atual === 'Death' ? 1.6 : 0.5)) tocar(m, atual);   // repete os de uma vez
+    v.set(m.pivo.position.x, 0, m.pivo.position.z + m.raio * 0.62).project(camera);
+    m.rotulo.style.display = foco && foco !== m ? 'none' : ''; m.rotulo.style.left = (v.x + 1) / 2 * innerWidth + 'px'; m.rotulo.style.top = (1 - v.y) / 2 * innerHeight + 'px';
+  }
+  if (alvo) { const k = galeria.parado ? 1 : 1 - Math.exp(-6 * dt); camera.position.lerp(alvo[0], k); controls.target.lerp(alvo[1], k); if (camera.position.distanceTo(alvo[0]) < 0.01) alvo = null; }
+  controls.update(); renderer.render(scene, camera);
+});
+const galeria = window.galeria = { parado: false, monstros, todos, focar,   // para as prévias
+  pose(nome, u) { this.parado = true; todos(nome); for (const m of monstros) { m.mixer.stopAllAction(); m.acao.reset().play(); m.mixer.setTime(0); m.acao.paused = false; m.mixer.setTime(m.acao.getClip().duration * Math.min(u, 0.9999)); } } };
+}
+</script></body></html>

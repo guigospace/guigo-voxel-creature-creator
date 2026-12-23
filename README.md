@@ -48,7 +48,7 @@ e este pacote não estão no GitHub, use os repositórios locais:
 "dependencies": {
   "three": "0.187.0",
   "guigo-voxel-engine": "github:guigospace/guigo-voxel-engine#v0.3.0",
-  "guigo-voxel-rig": "git+file:///C:/Users/guilh/Projetos/guigo-voxel-rig#v0.2.0",
+  "guigo-voxel-rig": "git+file:///C:/Users/guilh/Projetos/guigo-voxel-rig#v0.3.0",
   "guigo-voxel-creature-creator": "git+file:///C:/Users/guilh/Projetos/guigo-voxel-creature-creator"
 }
 ```
@@ -327,7 +327,7 @@ código e API em inglês. Clipes de uma vez: `clip(nome, duração, chaves, fals
 
 As criaturas têm o formato de um personagem (`group`, `clips`, `config`, `sockets`, `setPart`…), então o jogo as trata do
 mesmo jeito: o mesmo `THREE.AnimationMixer`, o mesmo cache e LOD do rig, o mesmo `mountWeapons(group, sockets, …)` nos
-encaixes. Os dois pacotes compartilham `guigo-voxel-engine` e `guigo-voxel-rig` (^0.2.0) e podem coexistir no mesmo
+encaixes. Os dois pacotes compartilham `guigo-voxel-engine` e `guigo-voxel-rig` (^0.3.0) e podem coexistir no mesmo
 projeto, cada um com os seus tipos de partes:
 
 ```js
@@ -350,6 +350,13 @@ criaturas, dividem geometria.
   `cena-criaturas.src.html` e se monta com `npm run montar`.
 
 ![Cena de criaturas](previas/pagina/cena.png)
+
+- [`exemplos/monstros.html`](exemplos/monstros.html): galeria com 14 monstros de RPG. Oito usam tipos novos, registrados em
+  [`exemplos/monstros.js`](exemplos/monstros.js) com `registerCreatureType`, como um jogo faria (slime, esqueleto, aranha,
+  mímico, olho flutuante, golem e hidra); os outros são predefinições do pacote e personagens do criador de personagens em
+  GLB (`humanoides.js`). Teste: `npm run testar:monstros`; prévias: `npm run previas:monstros`.
+
+![Galeria de monstros](previas/monstros/Idle.png)
 
 ## TypeScript
 

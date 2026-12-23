@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Prévia do dragão</title>
+<!-- Aberta por ferramentas/previa-dragon.mjs. Parâmetros: modo (presets | clipe), cfg (JSON), clipe, quadros, colunas, giro, rotulos. -->
+<script type="importmap">
+{ "imports": {
+  "three": "/node_modules/three/build/three.module.js",
+  "three/addons/": "/node_modules/three/examples/jsm/",
+  "guigo-voxel-engine": "/node_modules/guigo-voxel-engine/src/index.js",
+  "guigo-voxel-rig": "/node_modules/guigo-voxel-rig/src/index.js"
+} }
+</script>
+<style>
+  body { margin: 0; background: #1d1f26; color: #e6e1d6; font: 15px system-ui, sans-serif; overflow: hidden; }
+  canvas { display: block; }
+  span { position: absolute; padding: 5px 9px; }
+</style>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { createCreature } from '/src/index.js';
+import { DRAGON_PRESETS } from '/src/types/dragon.js';
+
+const q = new URLSearchParams(location.search), W = innerWidth, H = innerHeight;
+const cena = new THREE.Scene(); cena.background = new THREE.Color('#2b2e38');
+cena.add(new THREE.HemisphereLight('#dfe8ff', '#6b6257', 1.7));
+const sol = new THREE.DirectionalLight('#fff4e0', 2.6); sol.position.set(-2.4, 5, 4); sol.castShadow = true;
+sol.shadow.mapSize.set(2048, 2048); Object.assign(sol.shadow.camera, { left: -3, right: 3, top: 3, bottom: -3 }); sol.shadow.normalBias = 0.01;
+cena.add(sol);
+const chao = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), new THREE.MeshStandardMaterial({ color: '#4a4f5c', roughness: 1 }));
+chao.rotation.x = -Math.PI / 2; chao.receiveShadow = true; cena.add(chao);
+const regua = new THREE.GridHelper(8, 32, '#6f7688', '#596072'); regua.position.y = 0.001; cena.add(regua);
+const render = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+render.setSize(W, H); render.shadowMap.enabled = true; render.setScissorTest(true); document.body.append(render.domElement);
+
+const rotulo = (x, y, t) => { const s = document.createElement('span'); s.textContent = t; s.style.left = x + 'px'; s.style.top = y + 'px'; document.body.append(s); };
+/** Pontos do mundo ocupados pela criatura na pose atual (para enquadrar). */
+function pontos(raiz, lista = []) {
+  raiz.updateMatrixWorld(true);
+  raiz.traverse((o) => { if (o.isMesh) { const b = o.geometry.boundingBox; for (let i = 0; i < 8; i++) lista.push(new THREE.Vector3(i & 1 ? b.min.x : b.max.x, i & 2 ? b.min.y : b.max.y, i & 4 ? b.min.z : b.max.z).applyMatrix4(o.matrixWorld)); } });
+  return lista;
+}
+/** Enquadra os pontos num retângulo da página, vista do ângulo dado (graus; 0 = frente). */
+function vista(lista, x, y, w, h, giro, alto = 0.28) {
+  const a = giro * Math.PI / 180, cam = new THREE.PerspectiveCamera(22, w / h, 0.1, 80), dir = new THREE.Vector3(Math.sin(a), alto, Math.cos(a)).normalize();
+  const ty = Math.tan(11 * Math.PI / 180), tx = ty * w / h, centro = new THREE.Box3().setFromPoints(lista).getCenter(new THREE.Vector3()), p = new THREE.Vector3();
+  let d = 10;
+  for (let volta = 0; volta < 4; volta++) {   // centra o que aparece e chega o mais perto que couber
+    cam.position.copy(centro).addScaledVector(dir, d); cam.lookAt(centro); cam.updateMatrixWorld(true);
+    let x0 = 9, x1 = -9, y0 = 9, y1 = -9;
+    for (const v of lista) { p.copy(v).applyMatrix4(cam.matrixWorldInverse); const k = -1 / p.z; x0 = Math.min(x0, p.x * k); x1 = Math.max(x1, p.x * k); y0 = Math.min(y0, p.y * k); y1 = Math.max(y1, p.y * k); }
+    centro.add(new THREE.Vector3((x0 + x1) / 2 * d, (y0 + y1) / 2 * d, 0).applyQuaternion(cam.quaternion));
+    d *= Math.max((x1 - x0) / 2 / tx, (y1 - y0) / 2 / ty) * 1.06;
+  }
+  cam.position.copy(centro).addScaledVector(dir, d); cam.lookAt(centro); cam.updateMatrixWorld(true);
+  render.setViewport(x, H - y - h, w, h); render.setScissor(x, H - y - h, w, h); render.render(cena, cam);
+}
+const M = 3;
+if (q.get('modo') === 'presets') {
+  const lista = Object.entries(DRAGON_PRESETS), cols = 3, w = Math.floor(W / cols), h = Math.floor(H / Math.ceil(lista.length / cols));
+  lista.forEach(([id, cfg], i) => {
+    const c = createCreature('dragon', cfg), x = (i % cols) * w, y = Math.floor(i / cols) * h, wf = Math.floor(w * 0.36); cena.add(c.group);
+    const caixa = pontos(c.group);
+    vista(caixa, x, y, wf - 1, h - M, 0, 0.12); vista(caixa, x + wf, y, w - wf - M, h - M, 40);
+    rotulo(x, y, `${cfg.name} (${id}) — ${(c.heightMeters * 100).toFixed(0)} cm`); cena.remove(c.group);
+  });
+} else {
+  const c = createCreature('dragon', JSON.parse(q.get('cfg') || '{}')), n = Number(q.get('quadros')), cols = Number(q.get('colunas')), lin = Math.ceil(n / cols);
+  const w = Math.floor(W / cols), h = Math.floor(H / lin), giro = Number(q.get('giro') || 62), rot = q.get('rotulos') === '1', alto = Number(q.get('alto') || 0.28);
+  cena.add(c.group);
+  const nome = q.get('clipe'), clip = c.clips[nome], mixer = new THREE.AnimationMixer(c.group);
+  const acao = mixer.clipAction(clip); acao.play();
+  if (!clip.userData.loop) { acao.setLoop(THREE.LoopOnce); acao.clampWhenFinished = true; }
+  const tempo = (i) => (clip.userData.loop ? i / n : i / (n - 1)) * clip.duration;
+  const caixa = [];
+  for (let i = 0; i < 24; i++) { mixer.setTime(i / 24 * clip.duration); pontos(c.group, caixa); }
+  for (let i = 0; i < n; i++) {
+    mixer.stopAllAction(); acao.reset().play(); mixer.setTime(0); mixer.update(tempo(i));
+    vista(caixa, (i % cols) * w, Math.floor(i / cols) * h, w - (rot ? M : 0), h - (rot ? M : 0), giro, alto);
+    if (rot) rotulo((i % cols) * w, Math.floor(i / cols) * h, `${nome} ${tempo(i).toFixed(2)} s`);
+  }
+}
+document.title = 'pronto';
+</script>
+</body>
+</html>

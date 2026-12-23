@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Prévia do polvo</title>
+<!-- Aberta por ferramentas/previa-octopus.mjs. Parâmetros: modo=presets | quadros; cfg (JSON); clipe; n (quadros); cols; w, h (célula);
+     giro (graus, 0 = de frente); rotulos=0|1; cor (fundo). Com modo=presets: dois ângulos de cada preset. -->
+<script type="importmap">
+{ "imports": {
+  "three": "/node_modules/three/build/three.module.js",
+  "three/addons/": "/node_modules/three/examples/jsm/",
+  "guigo-voxel-engine": "/node_modules/guigo-voxel-engine/src/index.js",
+  "guigo-voxel-rig": "/node_modules/guigo-voxel-rig/src/index.js"
+} }
+</script>
+<style>
+  body { margin: 0; background: #1d1f26; color: #e6e1d6; font: 13px system-ui, sans-serif; }
+  canvas { display: block; }
+  span { position: absolute; padding: 4px 7px; }
+</style>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { createCreature } from '/src/index.js';
+import { OCTOPUS_PRESETS } from '/src/types/octopus.js';
+
+const q = new URLSearchParams(location.search);
+const W = innerWidth, H = innerHeight, modo = q.get('modo') || 'quadros', rotulos = q.get('rotulos') !== '0';
+const cena = new THREE.Scene(); cena.background = new THREE.Color(q.get('cor') || '#2b2e38');
+cena.add(new THREE.HemisphereLight('#dfe8ff', '#6b6257', 1.6));
+const sol = new THREE.DirectionalLight('#fff4e0', 2.6); sol.position.set(-1.6, 3, 2.4); sol.castShadow = true;
+sol.shadow.mapSize.set(2048, 2048); Object.assign(sol.shadow.camera, { left: -3, right: 3, top: 3, bottom: -3 }); sol.shadow.normalBias = 0.01;
+cena.add(sol);
+const chao = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), new THREE.MeshStandardMaterial({ color: '#4a4f5c', roughness: 1 }));
+chao.rotation.x = -Math.PI / 2; chao.receiveShadow = true; cena.add(chao);
+const regua = new THREE.GridHelper(6, 24, '#6f7688', '#596072'); regua.position.y = 0.001; cena.add(regua);
+const render = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+render.setSize(W, H); render.shadowMap.enabled = true; render.setScissorTest(true); document.body.append(render.domElement);
+
+function vista(box, x, y, w, h, giro, texto, elev = Number(q.get('elev') || 0.4), zoom = Number(q.get('zoom') || 0.85)) {
+  const centro = box.getCenter(new THREE.Vector3()), raio = box.getSize(new THREE.Vector3()).length() / 2;
+  const cam = new THREE.PerspectiveCamera(24, w / h, 0.1, 50), a = giro * Math.PI / 180;
+  const d = raio * zoom / Math.sin(12 * Math.PI / 180) / Math.min(1, w / h);
+  cam.position.set(centro.x + Math.sin(a) * d * 0.97, centro.y + d * elev, centro.z + Math.cos(a) * d * 0.97); cam.lookAt(centro);
+  render.setViewport(x, H - y - h, w, h); render.setScissor(x, H - y - h, w, h); render.render(cena, cam);
+  if (rotulos && texto) { const s = document.createElement('span'); s.textContent = texto; s.style.left = x + 'px'; s.style.top = y + 'px'; document.body.append(s); }
+}
+
+if (modo === 'presets') {
+  const nomes = Object.keys(OCTOPUS_PRESETS), cols = nomes.length, w = Math.floor(W / cols), h = Math.floor(H / 2);
+  nomes.forEach((nome, i) => {
+    const c = createCreature('octopus', OCTOPUS_PRESETS[nome]);
+    cena.add(c.group);
+    const box = new THREE.Box3().setFromObject(c.group);
+    vista(box, i * w, 0, w - 2, h - 2, 0, OCTOPUS_PRESETS[nome].name, 0.4, 0.72);
+    vista(box, i * w, h, w - 2, h - 2, 38, '', 0.4, 0.72);
+    cena.remove(c.group); c.dispose();
+  });
+} else {
+  const c = createCreature('octopus', JSON.parse(q.get('cfg') || '{}'));
+  cena.add(c.group);
+  const clip = c.clips[q.get('clipe') || 'Idle'], n = Number(q.get('n') || 12), cols = Number(q.get('cols') || 6);
+  const cw = Math.floor(W / cols), ch = Number(q.get('h') || cw), giro = Number(q.get('giro') || 38);
+  const mixer = new THREE.AnimationMixer(c.group), action = mixer.clipAction(clip); if (clip.userData.loop === false) { action.setLoop(THREE.LoopOnce, 1); action.clampWhenFinished = true; } action.play();
+  const loop = clip.userData.loop !== false;
+  const tempos = n === 1 ? [Number(q.get('t') || 0)] : Array.from({ length: n }, (_, i) => (loop ? i / n : i / (n - 1)) * clip.duration);
+  const box = new THREE.Box3();
+  for (const t of tempos) { action.paused = false; mixer.setTime(t); c.group.updateMatrixWorld(true); box.union(new THREE.Box3().setFromObject(c.group)); }
+  box.min.y = 0;
+  const impacto = clip.userData.impact;
+  tempos.forEach((t, i) => {
+    action.paused = false; mixer.setTime(t);
+    vista(box, (i % cols) * cw, Math.floor(i / cols) * ch, cw - 2, ch - 2, giro, `${clip.name} ${t.toFixed(2)} s${impacto !== undefined && Math.abs(t - impacto) < clip.duration / n / 2 ? ' · impacto' : ''}`);
+  });
+}
+document.title = 'pronto';
+</script>
+</body>
+</html>

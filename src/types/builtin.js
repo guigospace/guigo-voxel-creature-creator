@@ -4,8 +4,10 @@ import { QUADRUPED } from './quadruped.js';
 import { DRAGON } from './dragon.js';
 import { BIRD } from './bird.js';
 import { SERPENT } from './serpent.js';
+import { OCTOPUS } from './octopus.js';
 
 registerCreatureType('quadruped', QUADRUPED);
 registerCreatureType('dragon', DRAGON);
 registerCreatureType('bird', BIRD);
 registerCreatureType('serpent', SERPENT);
+registerCreatureType('octopus', OCTOPUS);

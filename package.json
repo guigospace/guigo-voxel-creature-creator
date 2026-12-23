@@ -34,8 +34,8 @@
   },
   "devDependencies": {
     "@types/three": "^0.187.0",
-    "guigo-voxel-engine": "git+file:///C:/Users/guilh/Projetos/guigo-voxel-engine#v0.3.0",
-    "guigo-voxel-rig": "git+file:///C:/Users/guilh/Projetos/guigo-voxel-rig#v0.3.0",
+    "guigo-voxel-engine": "github:guigospace/guigo-voxel-engine#v0.3.0",
+    "guigo-voxel-rig": "github:guigospace/guigo-voxel-rig#v0.3.1",
     "three": "0.187.0",
     "typescript": "^5.6.0"
   },

@@ -41,15 +41,14 @@ npm run montar -- --conferir   # só confere se estão em dia
 
 ## Instalação
 
-three (0.170 a 0.187), o motor e o rig são `peerDependencies`: o projeto fica com uma única cópia de cada. Enquanto o rig
-e este pacote não estão no GitHub, use os repositórios locais:
+three (0.170 a 0.187), o motor e o rig são `peerDependencies`: o projeto fica com uma única cópia de cada. Instale pelo GitHub:
 
 ```json
 "dependencies": {
   "three": "0.187.0",
   "guigo-voxel-engine": "github:guigospace/guigo-voxel-engine#v0.3.0",
-  "guigo-voxel-rig": "git+file:///C:/Users/guilh/Projetos/guigo-voxel-rig#v0.3.0",
-  "guigo-voxel-creature-creator": "git+file:///C:/Users/guilh/Projetos/guigo-voxel-creature-creator"
+  "guigo-voxel-rig": "github:guigospace/guigo-voxel-rig#v0.3.1",
+  "guigo-voxel-creature-creator": "github:guigospace/guigo-voxel-creature-creator#v0.1.0"
 }
 ```
 

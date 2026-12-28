@@ -269,6 +269,16 @@ function key(x, y, z) {
     throw new RangeError(`Coordenada de voxel fora da faixa [${COORD_LIMITS.min}, ${COORD_LIMITS.max}]: (${x}, ${y}, ${z})`);
   return ((x + K_OFF) * K_SPAN + (y + K_OFF)) * K_SPAN + (z + K_OFF);
 }
+const whole = Number.isInteger;
+/** Inteiro mais próximo (nunca -0). NaN e ±Infinity passam: key() os recusa. @param {number} v */
+const nearestInt = (v) => Math.round(v) + 0;
+let warnedFraction = false;
+/** Avisa uma única vez que uma posição quebrada foi arredondada. @param {number} x @param {number} y @param {number} z */
+function warnFraction(x, y, z) {
+  if (warnedFraction || !Number.isFinite(x + y + z)) return;
+  warnedFraction = true;
+  console.warn(`[guigo-voxel-engine] posição de voxel quebrada (${x}, ${y}, ${z}): arredondada para o inteiro mais próximo. Este aviso aparece só uma vez.`);
+}
 
 /** Um voxel: posição inteira, cor [r, g, b] linear e `glow` (material sem iluminação, ex.: chamas). */
 class Voxel {
@@ -343,21 +353,23 @@ class Voxels {
   get deslocamento() { return this.offset; }
   set deslocamento(d) { this.offset = d; }
 
-  /** Coloca um voxel (substitui o existente). Lança RangeError fora de COORD_LIMITS.
+  /** Coloca um voxel (substitui o existente). Uma posição quebrada é arredondada para o inteiro mais próximo (com um
+   * aviso, uma vez só). Lança RangeError fora de COORD_LIMITS ou com NaN.
    * @param {number} x @param {number} y @param {number} z @param {ColorOrFn} c @param {boolean} [glow]
    * @returns {this} */
   set(x, y, z, c, glow = false) {
+    if (!(whole(x) && whole(y) && whole(z))) { warnFraction(x, y, z); x = nearestInt(x); y = nearestInt(y); z = nearestInt(z); }
     if (typeof c === 'function') c = c(x, y, z);
     if (c == null) return this;
     this.cells.set(key(x, y, z), new Voxel(x, y, z, color(c), glow));
     return this;
   }
   /** Há voxel nessa posição? @param {number} x @param {number} y @param {number} z @returns {boolean} */
-  has(x, y, z) { return this.cells.has(key(x, y, z)); }
+  has(x, y, z) { return this.cells.has(key(nearestInt(x), nearestInt(y), nearestInt(z))); }
   /** O voxel nessa posição, se houver. @param {number} x @param {number} y @param {number} z @returns {Voxel | undefined} */
-  get(x, y, z) { return this.cells.get(key(x, y, z)); }
+  get(x, y, z) { return this.cells.get(key(nearestInt(x), nearestInt(y), nearestInt(z))); }
   /** Remove o voxel. @param {number} x @param {number} y @param {number} z @returns {this} */
-  delete(x, y, z) { this.cells.delete(key(x, y, z)); return this; }
+  delete(x, y, z) { this.cells.delete(key(nearestInt(x), nearestInt(y), nearestInt(z))); return this; }
 
   /** Preenche uma caixa: (x0,y0,z0) inclusivo até (x1,y1,z1) exclusivo.
    * @param {number} x0 @param {number} y0 @param {number} z0 @param {number} x1 @param {number} y1 @param {number} z1 @param {ColorOrFn} c @param {boolean} [glow]
@@ -662,7 +674,7 @@ const malha = (voxels, options) => mesh(voxels, options);
 //   const trees = new LODInstances(scene, levels);
 //   trees.add(x, y, z, rotY, scale);  … (quantas quiser)
 //   trees.finalize();
-//   // no loop (a cada ~0,2 s basta):  trees.update(camera.position);
+//   // no loop, a cada quadro:  trees.update(camera);   // só refaz as listas quando a câmera anda ou gira
 /**
  * Um nível de detalhe: geometria (null = não desenha), distância máxima em metros e se projeta sombra.
  * Os nomes antigos (`geometria`, `ate`, `sombra`) ainda são aceitos (obsoletos).
@@ -686,56 +698,261 @@ function normalizeLevel(l) {
   };
 }
 
+/**
+ * @typedef {object} LODInstancesOptions
+ * @property {number | false} [transition] largura da faixa em que dois níveis vizinhos se misturam ponto a ponto, como
+ *   fração da distância da troca (padrão 0,15: num nível que vai até 40 m, a mistura é de 34 a 40 m). O último nível
+ *   some do mesmo jeito. `false` ou 0 = troca seca.
+ * @property {number} [margin] folga em metros (padrão 2): perto de uma troca o item já está nos dois níveis, para a câmera
+ *   andar entre dois update() sem buraco. Sem transição não há folga.
+ * @property {boolean} [frustumCulling] com `update(camera)`, não desenha o item fora da visão (padrão true)
+ * @property {number} [shadowDistance] até esta distância (m) um item que projeta sombra é mantido mesmo fora da visão,
+ *   porque a sombra dele pode aparecer nela (padrão 50)
+ * @property {number} [wind] vento: deslocamento horizontal, em metros, do ponto a 1 m de altura do modelo; cresce com o
+ *   quadrado da altura (padrão 0 = parado; grama ~0,08, árvore de 5 m ~0,006). A sombra não balança.
+ * @property {number} [tint] variação de tom por instância: 0,1 = cada uma até 10% mais clara ou mais escura (padrão 0).
+ *   Depende só da posição: é a mesma em todos os níveis.
+ */
+
+/**
+ * Função GLSL `float voxelDither()`: limiar de 0 a 1 por pixel da tela (ruído em gradiente entrelaçado). Duas malhas
+ * que usam o mesmo peso `s`, uma com `voxelDither() < s` e a outra com `voxelDither() >= s`, se completam sem buraco.
+ */
+const DITHER_GLSL = 'float voxelDither() { return fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715)))); }';
+
+/**
+ * Cópia de um material do motor (com o ruído por voxel dele) mais mistura entre níveis, vento e tom por instância.
+ * @param {THREE.Material} source @param {Record<string, { value: any }>} uniforms
+ */
+function instanceMaterial(source, uniforms) {
+  const mat = source.clone(), noise = source.onBeforeCompile;
+  mat.onBeforeCompile = (sh, renderer) => {
+    noise.call(source, sh, renderer);
+    Object.assign(sh.uniforms, uniforms);
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', `#include <common>
+varying vec3 vLodInst;
+uniform vec4 uLodFade;
+uniform vec4 uLodRef;
+uniform float uLodTime;
+uniform float uLodWind;`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+vLodInst = vec3(1.0, 0.0, 0.5);
+#ifdef USE_INSTANCING
+  vec3 instPos = instanceMatrix[3].xyz;
+  float instDist = distance((modelMatrix * vec4(instPos, 1.0)).xyz, mix(uLodRef.xyz, cameraPosition, uLodRef.w));
+  vLodInst.x = clamp((instDist - uLodFade.x) / (uLodFade.y - uLodFade.x), 0.0, 1.0);
+  vLodInst.y = clamp((instDist - uLodFade.z) / (uLodFade.w - uLodFade.z), 0.0, 1.0);
+  vLodInst.z = fract(sin(dot(instPos.xz, vec2(12.9898, 78.233))) * 43758.5453);
+  if (uLodWind > 0.0) {
+    mat3 instRot = mat3(instanceMatrix);
+    float gust = uLodTime * 1.6 + instPos.x * 0.22 + instPos.z * 0.17;
+    vec3 sway = vec3(sin(gust) + 0.4 * sin(gust * 2.7), 0.0, 0.6 * cos(gust * 0.8)) * position.y * position.y * uLodWind;
+    transformed += sway * instRot / sqrt(dot(instRot[0], instRot[0]));
+  }
+  if (vLodInst.x <= 0.0 || vLodInst.y >= 1.0) transformed = vec3(0.0);
+#endif`);
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vLodInst;\nuniform float uLodTint;\n' + DITHER_GLSL)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        float lodDither = voxelDither();
+        if (lodDither >= vLodInst.x || lodDither < vLodInst.y) discard;
+        diffuseColor.rgb *= 1.0 + (vLodInst.z * 2.0 - 1.0) * uLodTint;`);
+  };
+  mat.customProgramCacheKey = () => source.customProgramCacheKey() + '|lod';
+  return mat;
+}
+
+const _view = new THREE.Matrix4(), _q = new THREE.Quaternion(), _p = new THREE.Vector3(), _s = new THREE.Vector3();
+const _frustum = new THREE.Frustum(), _sphere = new THREE.Sphere();
+const NEVER = 1e8;              // distância que nunca chega (faixa de mistura desligada)
+const TURN = 0.04;              // rad que a câmera gira antes de refazer as listas
+const TURN_SLACK = 0.12;        // folga do corte por visão, em fração da distância (~7°), para a câmera girar entre dois update()
+
+/** Uma instância registrada. @typedef {{ m: THREE.Matrix4, p: THREE.Vector3, visible: boolean, removed: boolean }} LODItem */
+
 class LODInstances {
   /**
    * @param {THREE.Object3D} scene onde as malhas instanciadas serão adicionadas
    * @param {LODLevel[]} levels do mais detalhado ao menos detalhado
+   * @param {LODInstancesOptions} [options]
    */
-  constructor(scene, levels) {
+  constructor(scene, levels, { transition = 0.15, margin = 2, frustumCulling = true, shadowDistance = 50, wind = 0, tint = 0 } = {}) {
     this.scene = scene; this.levels = levels.map(normalizeLevel);
-    /** @type {{ m: THREE.Matrix4, p: THREE.Vector3 }[]} */
+    /** @type {LODItem[]} */
     this.items = [];
     /** @type {(THREE.InstancedMesh | null)[]} */
     this.meshes = [];
+    this.transition = Math.max(0, Number(transition) || 0);
+    this.margin = this.transition ? margin : 0;
+    this.frustumCulling = frustumCulling; this.shadowDistance = shadowDistance;
+    // faixas em que cada nível aparece: surge de `in0` a `in1` e some de `out0` a `out1`
+    let from = 0, in0 = -Infinity, in1 = -Infinity;
+    /** @private */
+    this._bands = this.levels.map((lv, i) => {
+      const end = lv.maxDistance, last = i === this.levels.length - 1;
+      const w = Number.isFinite(end) ? Math.max(0, Math.min(end * this.transition, (end - from) / 2)) : 0;
+      const b = { in0, in1, out0: end - w, out1: end, half: last ? end : end - w / 2 };
+      in0 = end - w; in1 = end; from = end;
+      return b;
+    });
+    /** @private */
+    this._uniforms = {
+      uLodRef: { value: new THREE.Vector4(0, 0, 0, 1) },   // xyz = ponto de referência; w = 1: a câmera que desenha
+      uLodTime: { value: 0 }, uLodWind: { value: wind }, uLodTint: { value: tint },
+    };
+    /** @private */ this._decided = true;
+    /** @private @type {number | null} */ this._time = null;
+    /** @private */ this._dirty = true;
+    /** @private */ this._last = { p: new THREE.Vector3(Infinity, 0, 0), q: new THREE.Quaternion(), proj: new THREE.Matrix4(), world: new THREE.Matrix4(), camera: false };
+    /** @private esfera do modelo (todos os níveis), nas coordenadas dele */
+    this._sphere = new THREE.Sphere(new THREE.Vector3(), 0);
+    /** @private @type {THREE.Material[]} */ this._materials = [];
   }
-  /** Registra uma instância. Encadeável.
+  /** Registra uma instância. Encadeável; o índice dela é `items.length - 1` (ou use addItem, que o devolve).
    * @param {number} x @param {number} y @param {number} z
    * @param {number} [rotY] rotação em Y (rad) @param {number} [scale]
    * @returns {this} */
   add(x, y, z, rotY = 0, scale = 1) {
     const m = new THREE.Matrix4().compose(new THREE.Vector3(x, y, z),
       new THREE.Quaternion().setFromEuler(new THREE.Euler(0, rotY, 0)), new THREE.Vector3(scale, scale, scale));
-    this.items.push({ m, p: new THREE.Vector3(x, y, z) });
+    this.items.push({ m, p: new THREE.Vector3(x, y, z), visible: true, removed: false });
     return this;
+  }
+  /** Como add, mas devolve o índice da instância (para setVisible e remove). Ele não muda quando outras são removidas.
+   * @param {number} x @param {number} y @param {number} z @param {number} [rotY] @param {number} [scale]
+   * @returns {number} */
+  addItem(x, y, z, rotY, scale) { return this.add(x, y, z, rotY, scale).items.length - 1; }
+  /** Mostra ou esconde uma instância (ex.: planta colhida que volta a nascer). Vale no próximo update().
+   * @param {number} index @param {boolean} [visible]
+   * @returns {boolean} se a instância existe */
+  setVisible(index, visible = true) {
+    const it = this.items[index];
+    if (!it || it.removed) return false;
+    if (it.visible !== visible) { it.visible = visible; this._dirty = true; }
+    return true;
+  }
+  /** Remove uma instância de vez (os índices das outras não mudam). Vale no próximo update().
+   * @param {number} index
+   * @returns {boolean} se ela existia */
+  remove(index) {
+    if (!this.setVisible(index, false)) return false;
+    this.items[index].removed = true;
+    return true;
   }
   /** Cria as InstancedMesh (uma por nível) e as adiciona à cena. Chame depois de adicionar tudo.
    * @returns {this} */
   finalize() {
-    const n = this.items.length;
-    this.meshes = this.levels.map(lv => {
+    const n = this.items.length, u = this._uniforms, special = this.transition > 0 || u.uLodWind.value > 0 || u.uLodTint.value > 0;
+    const S = this._sphere; let first = true;
+    for (const { geometry: g } of this.levels) {   // os níveis têm quase o mesmo tamanho: uma esfera só
+      if (!g || !g.getAttribute('position')?.count) continue;
+      if (!g.boundingSphere) g.computeBoundingSphere();
+      if (first) { S.copy(g.boundingSphere); first = false; }
+      else S.radius = Math.max(S.radius, S.center.distanceTo(g.boundingSphere.center) + g.boundingSphere.radius);
+    }
+    this.meshes = this.levels.map((lv, i) => {
       if (!lv.geometry) return null;
-      const im = new THREE.InstancedMesh(lv.geometry, materials(lv.geometry.userData.size ?? lv.geometry.userData.tamanho), n);
+      let mats = materials(lv.geometry.userData.size ?? lv.geometry.userData.tamanho);
+      if (special) {
+        const b = this._bands[i], fade = new THREE.Vector4(-2, -1, NEVER, 2 * NEVER);
+        if (b.in1 > b.in0) { fade.x = b.in0; fade.y = b.in1; }
+        if (b.out1 > b.out0) { fade.z = b.out0; fade.w = b.out1; }
+        const own = { ...u, uLodFade: { value: fade } };
+        mats = mats.map((m) => instanceMaterial(m, own));
+        this._materials.push(...mats);
+      }
+      const im = new THREE.InstancedMesh(lv.geometry, mats, n);
       im.castShadow = lv.shadow !== false; im.receiveShadow = true; im.count = 0;
       im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      im.frustumCulled = false;   // as instâncias se espalham; o LOD já limita o custo
+      im.frustumCulled = false;   // as instâncias se espalham; update() corta uma a uma
+      im.userData.shadowCount = 0; im.userData.drawCount = 0;
+      if (im.castShadow) {   // na mistura, só um dos dois níveis projeta sombra (são os primeiros da lista)
+        im.onBeforeShadow = () => { im.count = im.userData.shadowCount; };
+        im.onAfterShadow = () => { im.count = im.userData.drawCount; };
+      }
+      if (special) im.onBeforeRender = (_r, _s2, camera) => this._beforeRender(camera);
       this.scene.add(im);
       return im;
     });
+    this._dirty = true;
     return this;
   }
-  /** Reescolhe o nível de cada instância pela distância à câmera (a cada ~0,2 s basta).
-   * @param {THREE.Vector3} cameraPos */
-  update(cameraPos) {
-    const counts = this.meshes.map(() => 0);
-    for (const it of this.items) {
-      const d = it.p.distanceTo(cameraPos);
-      const i = this.levels.findIndex(lv => d <= lv.maxDistance);
-      if (i < 0) continue;
-      const im = this.meshes[i];
-      if (!im) continue;
-      im.setMatrixAt(counts[i]++, it.m);
+  /** @private @param {THREE.Camera} camera */
+  _beforeRender(camera) {
+    const u = this._uniforms;
+    u.uLodTime.value = this._time ?? performance.now() / 1000;
+    if (this._decided) return;
+    // update(ponto): se o ponto é a posição da câmera, a mistura acompanha a câmera a cada quadro, não só a cada update()
+    this._decided = true;
+    const r = u.uLodRef.value;
+    r.w = _p.setFromMatrixPosition(camera.matrixWorld).distanceToSquared(_s.set(r.x, r.y, r.z)) < 1 ? 1 : 0;
+  }
+  /**
+   * Reescolhe os níveis de cada instância. Com a câmera (recomendado), também corta o que está fora da visão; pode ser
+   * chamado a cada quadro, porque só refaz as listas quando ela anda, gira ou algum item muda. Com um ponto (a posição
+   * da câmera, ou a do jogador), só a distância conta. A cada ~0,2 s também basta.
+   * @param {THREE.Camera | THREE.Vector3} target
+   * @param {number} [time] relógio do vento, em segundos (padrão: o do navegador; passe o do jogo para ele parar na pausa)
+   */
+  update(target, time) {
+    this._time = time ?? null;
+    const camera = /** @type {any} */ (target).isObject3D ? /** @type {THREE.Camera} */ (target) : null;
+    const ref = this._uniforms.uLodRef.value, last = this._last;
+    if (camera) { camera.updateWorldMatrix(true, false); camera.matrixWorld.decompose(_p, _q, _s); }
+    else _p.copy(/** @type {THREE.Vector3} */ (target));
+    ref.set(_p.x, _p.y, _p.z, camera ? 1 : ref.w); this._decided = !!camera;
+    this.scene.updateWorldMatrix(true, false);
+    const world = this.scene.matrixWorld;
+    const still = !this._dirty && last.camera === !!camera && last.p.distanceTo(_p) <= this.margin / 4 && last.world.equals(world)
+      && (!camera || (last.q.angleTo(_q) <= TURN && last.proj.equals(camera.projectionMatrix)));
+    if (still) return;
+    this._dirty = false;
+    last.p.copy(_p); last.camera = !!camera; last.world.copy(world);
+    const cull = !!camera && this.frustumCulling;
+    if (camera) {
+      last.q.copy(_q); last.proj.copy(camera.projectionMatrix);
+      _view.copy(camera.matrixWorld).invert().premultiply(camera.projectionMatrix);
+      const c = /** @type {any} */ (camera);
+      /** @type {any} */ (_frustum).setFromProjectionMatrix(_view, c.coordinateSystem, c.reversedDepth);
     }
-    this.meshes.forEach((im, i) => { if (im) { im.count = counts[i]; im.instanceMatrix.needsUpdate = true; } });
+
+    const { margin, _bands: bands, meshes } = this, k = meshes.length, ex = _p.x, ey = _p.y, ez = _p.z;
+    const total = new Array(k).fill(0), S = this._sphere, worldScale = world.getMaxScaleOnAxis();
+    /** @type {{ l: number, it: LODItem }[]} */ const later = [];   // quem não projeta sombra vai para depois dos que projetam
+    /** @param {number} l @param {LODItem} it */
+    const put = (l, it) => { it.m.toArray(meshes[l].instanceMatrix.array, 16 * total[l]++); };
+    for (const it of this.items) {
+      if (!it.visible) continue;
+      const at = _s.copy(it.p).applyMatrix4(world), d = Math.hypot(at.x - ex, at.y - ey, at.z - ez);
+      const main = bands.findIndex((b) => d <= b.half);   // o nível que predomina: é ele que projeta a sombra
+      if (cull) {
+        const e = it.m.elements, scale = Math.hypot(e[0], e[1], e[2]) * worldScale;
+        _sphere.center.copy(S.center).applyMatrix4(it.m).applyMatrix4(world);
+        _sphere.radius = S.radius * scale + margin + d * TURN_SLACK;
+        const casts = main >= 0 && meshes[main]?.castShadow && d <= this.shadowDistance;
+        if (!casts && !_frustum.intersectsSphere(_sphere)) continue;
+      }
+      for (let l = 0; l < k; l++) {
+        const b = bands[l], im = meshes[l];
+        if (!im || !(d > b.in0 - margin && d <= b.out1 + margin)) continue;
+        if (l === main && im.castShadow) put(l, it); else later.push({ l, it });
+      }
+    }
+    meshes.forEach((im, l) => { if (im) im.userData.shadowCount = total[l]; });
+    for (const { l, it } of later) put(l, it);
+    meshes.forEach((im, l) => {
+      if (!im) return;
+      im.count = im.userData.drawCount = total[l];
+      im.instanceMatrix.clearUpdateRanges();
+      if (total[l]) { im.instanceMatrix.addUpdateRange(0, total[l] * 16); im.instanceMatrix.needsUpdate = true; }
+    });
+  }
+  /** Tira as malhas da cena e libera o que é desta instância (as geometrias dos níveis são suas: não são descartadas). */
+  dispose() {
+    for (const im of this.meshes) if (im) { im.removeFromParent(); im.dispose(); }
+    for (const m of this._materials) m.dispose();
+    this.meshes = []; this._materials = [];
   }
 
   // ---------- apelidos obsoletos ----------
@@ -747,8 +964,8 @@ class LODInstances {
   adicionar(x, y, z, rotY, scale) { return this.add(x, y, z, rotY, scale); }
   /** @deprecated Use finalize. @returns {this} */
   finalizar() { return this.finalize(); }
-  /** @deprecated Use update. @param {THREE.Vector3} cameraPos */
-  atualizar(cameraPos) { return this.update(cameraPos); }
+  /** @deprecated Use update. @param {THREE.Vector3 | THREE.Camera} target @param {number} [time] */
+  atualizar(target, time) { return this.update(target, time); }
 }
 
 /** @deprecated Use LODInstances. */
@@ -886,6 +1103,202 @@ const S = PIXEL;
 
 /** É um vetor [x, y, z] de números finitos? */
 const isVec3 = (v) => Array.isArray(v) && v.length === 3 && v.every((x) => Number.isFinite(x));
+
+// lazyClips.js — registros de clipes que só criam cada AnimationClip no primeiro uso.
+//
+//   const clipes = registro.create(grupo, medidas, cfg);   // { Idle, Walk, … }: nada foi criado ainda
+//   Object.keys(clipes); 'Walk' in clipes;                 // não criam nada
+//   clipes.Walk;                                            // cria agora (e guarda)
+//   Object.values(clipes);  ({ ...clipes });                // leem todos: criam todos
+//
+// Uma fábrica adia um clipe devolvendo uma função no lugar dele: `{ Attack: () => clip(…) }`, ou
+// `lazyClip(() => clip(…), chave)` para também dividi-lo entre corpos diferentes (veja lazyClip).
+//
+// O clipe criado tarde é igual ao criado cedo: a árvore de ossos volta, enquanto a fábrica roda, ao estado que tinha
+// quando o registro foi feito (restSnapshot). Quando o personagem muda de peças ou de armas, o registro velho é
+// fechado (closeClips): os clipes que ele já criou continuam nele e os que faltavam passam a valer `undefined` (o
+// corpo que eles mediriam não existe mais).
+
+/** @typedef {import('three').AnimationClip} AnimationClip */
+/**
+ * Função que cria um clipe; `key` (opcional) identifica tudo o que ela lê do personagem.
+ * @typedef {(() => AnimationClip) & { key?: string | (() => string) }} LazyClip
+ */
+
+/**
+ * Marca um clipe adiado com uma chave de conteúdo: personagens com a mesma chave (da mesma fábrica e do mesmo nome)
+ * recebem o mesmo clipe, sem criá-lo de novo, mesmo que o resto do corpo seja outro. A chave deve conter TUDO o que a
+ * função lê do personagem e o que o `finish` do registro usa. Não use num clipe que mede o contorno do corpo.
+ * @param {() => AnimationClip} make
+ * @param {string | (() => string)} [key]
+ * @returns {LazyClip}
+ */
+function lazyClip(make, key) { return key === undefined ? make : Object.assign(() => make(), { key }); }
+
+/**
+ * `addClip(clipe)` devolve o clipe usado; `addClip(nome, (personagem) => clipe)` cria o clipe só quando for lido, e de
+ * novo a cada vez que os clipes do pacote são refeitos (troca de arma, de roupa com outra forma…). Dentro da função,
+ * `personagem.clips` são os clipes atuais (e `personagem.clips[nome]`, o do pacote com esse nome, se houver).
+ * @callback AddClip
+ * @param {AnimationClip | string} clip
+ * @param {(character: any, name: string) => AnimationClip} [make]
+ * @returns {AnimationClip | undefined}
+ */
+
+/**
+ * Um clipe adiado dentro de um registro (as cópias do registro dividem a mesma célula).
+ * @typedef {object} ClipCell
+ * @property {() => AnimationClip | undefined} get cria (uma vez) e devolve; undefined se fechado antes disso
+ * @property {() => AnimationClip | null} peek o clipe, se já foi criado
+ * @property {() => string | undefined} key chave de conteúdo, se houver
+ * @property {() => void} close
+ */
+
+/** @type {WeakMap<Function, ClipCell>} */ const CELLS = new WeakMap();        // getter → célula
+/** @type {WeakMap<AnimationClip, string>} */ const CLIP_KEY = new WeakMap();  // clipe → chave de conteúdo dele
+
+/**
+ * @param {() => AnimationClip | undefined} make
+ * @param {() => string | undefined} [key]
+ * @param {() => AnimationClip | undefined} [inside] o que vale se `make` ler o próprio clipe enquanto o cria
+ * @returns {ClipCell}
+ */
+function clipCell(make, key = () => undefined, inside = () => undefined) {
+  /** @type {AnimationClip | undefined} */ let clip;
+  let done = false, busy = false, k, keyed = false;
+  const cell = {
+    get() {
+      if (done) return clip;
+      if (busy) return inside();
+      let made;
+      busy = true;
+      try { made = make(); } finally { busy = false; }
+      if (done) return clip;   // fechado enquanto criava
+      const own = cell.key();
+      if (made && own !== undefined) CLIP_KEY.set(made, own);
+      clip = made; done = true; make = key = inside = null;
+      return clip;
+    },
+    peek: () => clip || null,
+    key() { if (!keyed && key) { k = key(); keyed = true; } return k; },
+    close() { if (!done) { done = true; make = key = inside = null; } },
+  };
+  return cell;
+}
+
+/**
+ * Põe uma célula no registro. Atribuir por cima (`clips.Walk = outro`) troca só neste registro; `delete` funciona.
+ * @param {Record<string, AnimationClip>} record @param {string} name @param {ClipCell} cell
+ */
+function setClipCell(record, name, cell) {
+  const get = () => cell.get();
+  CELLS.set(get, cell);
+  Object.defineProperty(record, name, { get, set(v) { Object.defineProperty(record, name, { value: v, writable: true, enumerable: true, configurable: true }); }, enumerable: true, configurable: true });
+}
+
+/** A célula de um clipe adiado, ou null (clipe comum ou nome ausente). @returns {ClipCell | null} */
+function clipCellOf(record, name) {
+  const d = Object.getOwnPropertyDescriptor(record, name);
+  return (d && d.get && CELLS.get(d.get)) || null;
+}
+
+/**
+ * O clipe do registro se ele já existe, sem criá-lo (null = ainda não criado, ou nome ausente).
+ * @param {Record<string, AnimationClip>} record @param {string} name @returns {AnimationClip | null}
+ */
+function peekClip(record, name) {
+  const cell = clipCellOf(record, name);
+  return cell ? cell.peek() : record[name] || null;
+}
+
+/** Cópia rasa de um registro sem criar os clipes adiados (o `{ ...clips }` criaria todos). */
+function copyClips(record) {
+  /** @type {Record<string, AnimationClip>} */ const out = {};
+  for (const n of Object.keys(record)) { const c = clipCellOf(record, n); if (c) setClipCell(out, n, c); else out[n] = record[n]; }
+  return out;
+}
+
+/** Fecha um registro velho: os clipes ainda não criados passam a valer undefined. */
+function closeClips(record) { for (const n of Object.keys(record)) clipCellOf(record, n)?.close(); }
+
+/** Chave de conteúdo com que um clipe foi criado (undefined se não tinha). @param {AnimationClip} clip */
+const contentKeyOf = (clip) => CLIP_KEY.get(clip);
+
+/**
+ * Fotografa a árvore (filhos, posições, rotações, escalas) e devolve uma função que roda outra com a árvore como na
+ * foto; tudo volta ao fim. O que o jogo pendurou, girou ou prendeu depois da foto não é visto.
+ * @param {import('three').Object3D} root
+ * @returns {<T>(fn: () => T) => T}
+ */
+function restSnapshot(root) {
+  /** @type {any[]} */ const shot = [];
+  root.traverse((o) => shot.push(treeState(o)));
+  return (fn) => {
+    const now = shot.map((s) => treeState(s.o));
+    shot.forEach(restoreTreeState); root.updateMatrixWorld(true);
+    try { return fn(); } finally { now.forEach(restoreTreeState); root.updateMatrixWorld(true); }
+  };
+}
+/**
+ * Clipes que o jogo acrescenta ou remove num personagem (addClip / removeClip): valem por cima dos do pacote a cada
+ * vez que o registro é refeito.
+ * @param {object} o
+ * @param {() => Record<string, AnimationClip>} o.clips registro atual do personagem
+ * @param {() => Record<string, AnimationClip>} o.base registro atual só com os clipes do pacote
+ * @param {() => any} o.character personagem passado às funções de addClip
+ * @param {(clip: AnimationClip) => AnimationClip} [o.fit] ajusta um clipe do jogo ao corpo (devolve o mesmo ou uma cópia)
+ * @param {(a: AnimationClip, b: AnimationClip) => boolean} [o.same] dois clipes têm o mesmo conteúdo?
+ */
+function clipEdits({ clips, base, character, fit = (c) => c, same = (a, b) => a === b }) {
+  /** @type {Map<string, { original?: AnimationClip, clip?: AnimationClip, make?: Function, last?: AnimationClip } | null>} */
+  const edits = new Map();   // nome → clipe pronto | função que o cria | null (removido)
+  const put = (record, name, e) => {
+    if (!e) { delete record[name]; return; }
+    delete record[name];
+    if (!e.make) { record[name] = e.clip; return; }
+    setClipCell(record, name, clipCell(() => {
+      const made = e.make(character(), name);
+      if (!made) throw new TypeError(`addClip: a função de "${name}" não devolveu um clipe`);
+      let c = made;
+      if (c.name !== name) { c = made.clone(); c.name = name; c.userData = { ...made.userData }; }
+      c = fit(c);
+      if (e.last && same(e.last, c)) c = e.last;   // igual ao de antes da troca: o mesmo objeto (a ação do mixer segue)
+      return (e.last = c);
+    }, undefined, () => base()[name]));
+  };
+  return {
+    /** addClip(clipe) ou addClip(nome, (personagem) => clipe). */
+    add(clip, make) {
+      if (typeof clip === 'string' && clip) {
+        if (typeof make !== 'function') throw new TypeError('addClip(nome, função): falta a função que cria o clipe');
+        edits.set(clip, { make }); put(clips(), clip, edits.get(clip));
+        return undefined;
+      }
+      if (!clip || !clip.name) throw new TypeError('addClip: o clipe precisa de um nome');
+      const e = { original: clip, clip: fit(clip) };
+      edits.set(clip.name, e); put(clips(), clip.name, e);
+      return e.clip;
+    },
+    remove(name) { const had = name in clips(); edits.set(name, null); delete clips()[name]; return had; },
+    /** Aplica as mudanças a um registro novo. refit: os clipes prontos são ajustados de novo ao corpo. */
+    apply(record, refit = false) {
+      for (const [n, e] of edits) { if (refit && e && e.original) e.clip = fit(e.original); put(record, n, e); }
+      return record;
+    },
+  };
+}
+
+// a rotação é copiada nos dois formatos sem passar pelos avisos de um para o outro: assim os ângulos de Euler do jogo
+// voltam exatamente os mesmos (recalculados do quaternion, um giro de 143° em Y viraria [180°, 37°, 180°])
+function treeState(o) {
+  const { _x: x, _y: y, _z: z, _w: w } = o.quaternion, r = o.rotation;
+  return { o, parent: o.parent, children: o.children.slice(), p: o.position.clone(), s: o.scale.clone(), q: [x, y, z, w], e: [r._x, r._y, r._z, r._order] };
+}
+function restoreTreeState({ o, parent, children, p, s, q, e }) {
+  o.parent = parent; o.children = children.slice(); o.position.copy(p); o.scale.copy(s);
+  [o.quaternion._x, o.quaternion._y, o.quaternion._z, o.quaternion._w] = q;
+  [o.rotation._x, o.rotation._y, o.rotation._z, o.rotation._order] = e;
+}
 
 // animations.js — base das animações: construção de clipes a partir de chaves (com suavização opcional) e o
 // registro de fábricas de clipes (nome, condição e prioridade).
@@ -1027,7 +1440,7 @@ function chainPose(names, rotation) {
 
 /**
  * @template [C=BaseClipContext]
- * @typedef {(ctx: C) => Record<string, THREE.AnimationClip>} ClipFactory
+ * @typedef {(ctx: C) => Record<string, THREE.AnimationClip | import('./lazyClips.js').LazyClip>} ClipFactory
  */
 
 /**
@@ -1051,7 +1464,10 @@ function chainPose(names, rotation) {
  * @property {(factory: ClipFactory<C>, options?: ClipFactoryOptions<C>) => void} register Registra uma fábrica de clipes.
  * @property {(name: string) => boolean} unregister Remove uma fábrica pelo nome; devolve se existia.
  * @property {() => ClipFactoryInfo[]} list Fábricas registradas, da menor para a maior prioridade (a última vence).
- * @property {(root: THREE.Object3D, m: object, cfg?: object) => Record<string, THREE.AnimationClip>} create Cria todos os clipes registrados para um personagem.
+ * @property {(root: THREE.Object3D, m: object, cfg?: object) => Record<string, THREE.AnimationClip>} create Registro de
+ *   todos os clipes de um personagem. Os que a fábrica adiou (devolveu como função) são criados no primeiro acesso, com
+ *   a árvore de ossos como está agora (veja lazyClips.js).
+ * @property {number} version muda a cada register/unregister (para a chave de um cache de clipes)
  */
 
 /**
@@ -1060,6 +1476,7 @@ function chainPose(names, rotation) {
  * @property {(root: THREE.Object3D, m: object, cfg: object) => C} [context] Monta o contexto das fábricas (uma vez por
  *   `create`). Padrão: `{ root, m, cfg, has, bones, clip }`, com `clip` sem osso raiz e `bones` = nomes de todos os nós.
  * @property {(clips: Record<string, THREE.AnimationClip>, ctx: C) => void} [finish] Ajusta os clipes prontos (no lugar).
+ *   Um clipe adiado passa por ele sozinho, ao ser criado.
  * @property {string} [registerName] Nome usado nas mensagens de erro de `register` (padrão 'registerClips').
  */
 
@@ -1073,12 +1490,14 @@ function chainPose(names, rotation) {
 function createClipRegistry({ context = defaultClipContext, finish = null, registerName = 'registerClips' } = {}) {
   /** @type {{ name: string, factory: Function, when: Function | null, priority: number, order: number }[]} */
   const factories = [];
-  let registrationOrder = 0;
+  const uid = ++registries;
+  let registrationOrder = 0, version = 0;
   const warnedTies = new Set();
   return {
+    get version() { return version; },
     register(factory, { name, when, priority = 0 } = {}) {
       if (typeof factory !== 'function') throw new TypeError(`${registerName}: a fábrica deve ser uma função`);
-      const order = registrationOrder++;
+      const order = registrationOrder++; version++;
       name = name ?? `factory-${order}`;
       const entry = { name, factory, when: when || null, priority, order };
       const i = factories.findIndex((f) => f.name === name);
@@ -1089,7 +1508,7 @@ function createClipRegistry({ context = defaultClipContext, finish = null, regis
     unregister(name) {
       const i = factories.findIndex((f) => f.name === name);
       if (i < 0) return false;
-      factories.splice(i, 1);
+      factories.splice(i, 1); version++;
       return true;
     },
     list() {
@@ -1110,11 +1529,26 @@ function createClipRegistry({ context = defaultClipContext, finish = null, regis
           out[n] = c; owner[n] = f;
         }
       }
-      if (finish) finish(out, ctx);
-      return out;
+      // uma fábrica pode devolver `() => AnimationClip`: só roda a que venceu o nome, depois de todas as fábricas, e só
+      // no primeiro acesso ao clipe
+      const ready = {}, lazy = [];
+      for (const [n, c] of Object.entries(out)) if (typeof c === 'function') lazy.push(n); else ready[n] = c;
+      if (finish) finish(ready, ctx);
+      if (!lazy.length) return ready;
+      const atRest = restSnapshot(root), record = {};
+      for (const n of Object.keys(out)) {
+        if (n in ready) { record[n] = ready[n]; continue; }
+        const make = /** @type {import('./lazyClips.js').LazyClip} */ (out[n]), from = `${uid}.${owner[n].order}:${n}:`;
+        setClipCell(record, n, clipCell(
+          () => atRest(() => { const one = { [n]: make() }; if (finish) finish(one, ctx); return one[n]; }),
+          () => (make.key === undefined ? undefined : from + (typeof make.key === 'function' ? atRest(make.key) : make.key))));
+      }
+      return record;
     },
   };
 }
+
+let registries = 0;
 
 /** Contexto padrão de um registro: ossos = todos os nós com nome; `clip` sem osso raiz. */
 function defaultClipContext(root, m, cfg) {
@@ -2691,6 +3125,9 @@ function measureClips(p, { rules = EMPTY_RULES, clips, reach = 0.4, fps = 60 } =
 //     rodam. Um criador pode passar a sua própria chave em acquireClips.
 //  2. clipe a clipe: cada AnimationClip criado é trocado por um idêntico já existente (mesmo nome, duração,
 //     faixas e valores).
+// Clipes adiados (lazyClips.js) entram no conjunto quando alguém os lê: quem pede cria com o PRÓPRIO esqueleto (o
+// personagem que abriu o conjunto pode já ter trocado de arma ou saído). Com chave de conteúdo (lazyClip), um clipe
+// feito para outro conjunto é reaproveitado sem ser criado.
 
 
 // ======================================================================================
@@ -2795,9 +3232,11 @@ function positionKey(geometry) {
  * @typedef {object} CharacterCache
  * @property {import('guigo-voxel-engine').GeometryCache} geometries geometrias por parte (contagem de referências)
  * @property {(root: import('three').Object3D, m: object, cfg: object, create: () => Record<string, import('three').AnimationClip>, key?: string | ClipKeyFunction) => { key: string, clips: Record<string, import('three').AnimationClip> }} acquireClips
- *   clipes compartilhados (cria com create() na primeira vez); devolva com releaseClips(key). `key`: a chave do
+ *   clipes compartilhados (chame com o personagem em repouso; os adiados são criados no primeiro acesso); devolva com releaseClips(key). `key`: a chave do
  *   conjunto, ou a função que a calcula (padrão: clipSetKey)
  * @property {(key: string) => boolean} releaseClips
+ * @property {(key: string) => boolean} retainClips segura um conjunto existente (mais uma referência): os clipes já
+ *   criados continuam prontos mesmo sem personagem que os use; devolva com releaseClips. false se o conjunto não existe
  * @property {() => { geometries: { entries: number, references: number, hits: number, misses: number, disposed: number }, clips: { sets: number, references: number, hits: number, misses: number, unique: number, created: number } }} stats
  *   clips.sets/hits/misses: conjuntos (chave do corpo); clips.unique: AnimationClip distintos guardados; clips.created: clipes criados antes da troca por um idêntico
  */
@@ -2809,38 +3248,68 @@ function positionKey(geometry) {
  */
 function characterCache() {
   const geometries = geometryCache();
-  /** @type {Map<string, { clips: Record<string, import('three').AnimationClip>, keys: string[], refs: number }>} */
+  /** @type {Map<string, { names: string[], clips: Map<string, import('three').AnimationClip>, keys: string[], refs: number }>} */
   const sets = new Map();
-  /** @type {Map<string, { clip: import('three').AnimationClip, refs: number }>} */
+  /** @type {Map<string, { clip: import('three').AnimationClip, refs: number, aliases: string[] }>} */
   const pool = new Map();
+  /** @type {Map<string, string>} chave de conteúdo de um clipe adiado → chave dele em pool */
+  const known = new Map();
+  /** Guarda um clipe no conjunto (o idêntico já existente, se houver). */
+  const store = (e, name, ck, clip) => {
+    let p = pool.get(ck);
+    if (!p) pool.set(ck, p = { clip, refs: 0, aliases: [] });
+    p.refs++; e.keys.push(ck); e.clips.set(name, p.clip);
+    return p.clip;
+  };
+  /** Cria o clipe adiado `name` do conjunto a partir do registro `own` (o do personagem que o pediu). */
+  const fill = (key, e, name, own) => {
+    if (e.clips.has(name)) return e.clips.get(name);
+    const cell = clipCellOf(own, name);
+    if (sets.get(key) !== e) return own[name];   // conjunto já devolvido por todos (personagem descartado)
+    const content = cell ? cell.key() : undefined;
+    const ck = content !== undefined ? known.get(content) : undefined;
+    if (ck !== undefined) return store(e, name, ck, null);
+    const clip = own[name];
+    if (!clip) return undefined;
+    created++;
+    const k = animationClipKey(clip), out = store(e, name, k, clip);
+    if (content !== undefined) { known.set(content, k); pool.get(k).aliases.push(content); }
+    return out;
+  };
   let hits = 0, misses = 0, created = 0;
   return {
     geometries,
     acquireClips(root, m, cfg, create, keyOf = clipSetKey) {
       const key = typeof keyOf === 'function' ? keyOf(root, m, cfg) : keyOf;
-      let e = sets.get(key);
+      let e = sets.get(key), own = null;
       if (e) hits++;
       else {
         misses++;
-        e = { clips: {}, keys: [], refs: 0 };
-        for (const [name, clip] of Object.entries(create())) {
-          const ck = animationClipKey(clip);
-          let p = pool.get(ck);
-          if (!p) pool.set(ck, p = { clip, refs: 0 });
-          p.refs++; created++;
-          e.clips[name] = p.clip; e.keys.push(ck);
-        }
-        sets.set(key, e);
+        own = create();
+        sets.set(key, e = { names: Object.keys(own), clips: new Map(), keys: [], refs: 0 });
+        for (const name of e.names) if (!clipCellOf(own, name)) { created++; store(e, name, animationClipKey(own[name]), own[name]); }
       }
       e.refs++;
-      return { key, clips: e.clips };
+      // registro deste personagem: o que falta é criado com o esqueleto dele, no repouso de agora
+      /** @type {Record<string, import('three').AnimationClip>} */ const clips = {};
+      const set = e;
+      let atRest = null;
+      const mine = () => (own ??= atRest(create));
+      for (const name of set.names) {
+        const ready = set.clips.get(name);
+        if (ready) { clips[name] = ready; continue; }
+        if (!own) atRest ??= restSnapshot(root);
+        setClipCell(clips, name, clipCell(() => fill(key, set, name, set.clips.has(name) ? {} : mine())));
+      }
+      return { key, clips };
     },
+    retainClips(key) { const e = sets.get(key); if (e) e.refs++; return !!e; },
     releaseClips(key) {
       const e = sets.get(key);
       if (!e) return false;
       if (--e.refs <= 0) {
         sets.delete(key);
-        for (const ck of e.keys) { const p = pool.get(ck); if (p && --p.refs <= 0) pool.delete(ck); }
+        for (const ck of e.keys) { const p = pool.get(ck); if (p && --p.refs <= 0) { pool.delete(ck); for (const a of p.aliases) known.delete(a); } }
       }
       return true;
     },
@@ -2934,6 +3403,8 @@ function clipSetKey(root, m, cfg, { fields = CLIP_CONFIG_FIELDS, before, after, 
  * Troca, num AnimationMixer, as ações dos clipes que mudaram (mesmo nome, outro AnimationClip) por ações dos clipes
  * novos, mantendo tempo (proporcional, se a duração mudou), peso, velocidade, laço, pausa e um fade em curso. As ações
  * velhas param e saem do cache do mixer. Clipes que sumiram têm a ação parada.
+ * Só as ações que estão tocando são trocadas na hora; a de um clipe parado é criada quando o mapa é consultado
+ * (`get`, `has`, percorrer), para não criar clipes que ninguém está usando.
  * @param {THREE.AnimationMixer} mixer
  * @param {Record<string, THREE.AnimationClip>} before clipes antes da troca (resultado.previousClips)
  * @param {Record<string, THREE.AnimationClip>} after clipes depois (character.clips)
@@ -2941,44 +3412,89 @@ function clipSetKey(root, m, cfg, { fields = CLIP_CONFIG_FIELDS, before, after, 
  * @returns {Map<THREE.AnimationAction, THREE.AnimationAction | null>} ação velha → ação nova (null = o clipe sumiu)
  */
 function swapClipActions(mixer, before, after, root = /** @type {THREE.Object3D} */ (mixer.getRoot())) {
-  const out = new Map();
-  for (const [name, oldClip] of Object.entries(before || {})) {
-    const newClip = after && after[name];
-    if (newClip === oldClip) continue;
+  const out = new SwappedActions();
+  for (const name of Object.keys(before || {})) {
+    const oldClip = peekClip(before, name);
+    if (!oldClip || (after && peekClip(after, name) === oldClip)) continue;
     const a = mixer.existingAction(oldClip, root);
     if (!a) continue;
-    let b = null;
-    if (newClip) {
-      b = mixer.clipAction(newClip, root, a.blendMode);
-      b.loop = a.loop; b.repetitions = a.repetitions; b.clampWhenFinished = a.clampWhenFinished;
-      b.zeroSlopeAtStart = a.zeroSlopeAtStart; b.zeroSlopeAtEnd = a.zeroSlopeAtEnd;
-      b.timeScale = a.timeScale; b.weight = a.weight; b.enabled = a.enabled;
-      b.time = oldClip.duration > 0 && newClip.duration !== oldClip.duration ? a.time * newClip.duration / oldClip.duration : a.time;
-      const ia = /** @type {any} */ (a), ib = /** @type {any} */ (b);
-      ib._loopCount = ia._loopCount;
-      // fade / warp em curso: o interpolador (do mixer) passa para a ação nova
-      ib._weightInterpolant = ia._weightInterpolant; ia._weightInterpolant = null;
-      ib._timeScaleInterpolant = ia._timeScaleInterpolant; ia._timeScaleInterpolant = null;
-      if (a.isScheduled()) { b.play(); b.paused = a.paused; }
-      else b.paused = a.paused;
-    }
-    a.stop();
-    mixer.uncacheAction(oldClip, root);
-    out.set(a, b);
+    if (a.isScheduled()) { if (after?.[name] !== oldClip) out.set(a, swapAction(mixer, a, oldClip, after && after[name], root)); }
+    else { mixer.uncacheAction(oldClip, root); out.later(a, () => (after?.[name] === oldClip ? undefined : swapAction(mixer, a, oldClip, after && after[name], root))); }
   }
   return out;
 }
 
+/** Mapa ação velha → nova em que as das ações paradas só são feitas ao consultar. @extends {Map<any, any>} */
+class SwappedActions extends Map {
+  constructor() { super(); /** @type {Map<any, () => any>} */ this.pending = new Map(); }
+  later(a, make) { this.pending.set(a, make); }
+  settle(a) { const make = this.pending.get(a); if (make) { this.pending.delete(a); const b = make(); if (b !== undefined) super.set(a, b); } }
+  settleAll() { for (const a of [...this.pending.keys()]) this.settle(a); }
+  get(a) { this.settle(a); return super.get(a); }
+  has(a) { this.settle(a); return super.has(a); }
+  get size() { this.pending && this.settleAll(); return super.size; }
+  entries() { this.settleAll(); return super.entries(); }
+  keys() { this.settleAll(); return super.keys(); }
+  values() { this.settleAll(); return super.values(); }
+  forEach(fn, self) { this.settleAll(); super.forEach(fn, self); }
+  [Symbol.iterator]() { return this.entries(); }
+}
+
+/** Passa o estado da ação `a` (do clipe velho) para a do clipe novo; devolve a nova, ou null sem clipe novo. */
+function swapAction(mixer, a, oldClip, newClip, root) {
+  let b = null;
+  if (newClip) {
+    b = mixer.clipAction(newClip, root, a.blendMode);
+    b.loop = a.loop; b.repetitions = a.repetitions; b.clampWhenFinished = a.clampWhenFinished;
+    b.zeroSlopeAtStart = a.zeroSlopeAtStart; b.zeroSlopeAtEnd = a.zeroSlopeAtEnd;
+    b.timeScale = a.timeScale; b.weight = a.weight; b.enabled = a.enabled;
+    b.time = oldClip.duration > 0 && newClip.duration !== oldClip.duration ? a.time * newClip.duration / oldClip.duration : a.time;
+    const ia = /** @type {any} */ (a), ib = /** @type {any} */ (b);
+    ib._loopCount = ia._loopCount;
+    // fade / warp em curso: o interpolador (do mixer) passa para a ação nova
+    ib._weightInterpolant = ia._weightInterpolant; ia._weightInterpolant = null;
+    ib._timeScaleInterpolant = ia._timeScaleInterpolant; ia._timeScaleInterpolant = null;
+    if (a.isScheduled()) { b.play(); b.paused = a.paused; }
+    else b.paused = a.paused;
+  }
+  a.stop();
+  mixer.uncacheAction(oldClip, root);
+  return b;
+}
+
 /**
- * Nomes dos clipes que mudaram (outro objeto), entraram ou saíram, na ordem: os de antes, depois os novos.
+ * Nomes dos clipes que mudaram (outro objeto), entraram ou saíram, na ordem: os de antes, depois os novos. Um clipe
+ * que não chegou a ser criado antes da troca conta como mudado; os que já existiam são criados em `after` para comparar.
  * @param {Record<string, THREE.AnimationClip>} before
  * @param {Record<string, THREE.AnimationClip>} after
  * @returns {string[]}
  */
 function changedClipNames(before, after) {
   const out = [];
-  for (const n of new Set([...Object.keys(before), ...Object.keys(after)])) if (before[n] !== after[n]) out.push(n);
+  for (const n of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    const cell = clipCellOf(before, n);
+    if (cell && cell === clipCellOf(after, n)) continue;   // o mesmo clipe adiado
+    const old = peekClip(before, n);
+    if (!old || !(n in after) || old !== after[n]) out.push(n);
+  }
   return out;
+}
+
+/**
+ * Acrescenta `changedClips` e `clipsChanged` ao resultado de uma troca, calculados só se alguém os ler (comparar cria
+ * os clipes novos dos que já existiam).
+ * @template {{ clips: Record<string, THREE.AnimationClip>, previousClips: Record<string, THREE.AnimationClip> }} R
+ * @param {R} result
+ * @returns {R & { clipsChanged: boolean, changedClips: string[] }}
+ */
+function clipChanges(result) {
+  const { previousClips, clips } = result;
+  /** @type {string[] | null} */ let names = null;
+  const get = () => (names ??= previousClips === clips ? [] : changedClipNames(previousClips, clips));
+  return /** @type {any} */ (Object.defineProperties(result, {
+    changedClips: { get, enumerable: true, configurable: true },
+    clipsChanged: { get: () => get().length > 0, enumerable: true, configurable: true },
+  }));
 }
 
 // ======================================================================================
@@ -3009,6 +3525,18 @@ function insertChild(parent, child, prev) {
  * @property {Map<string, THREE.Object3D>} [bones] nome → osso (para achar os nós de encaixe; padrão: procura na raiz)
  */
 
+/** Rotação de um nó: quaternion e Euler (os dois são guardados; veja restoreRotation). */
+function saveRotation(o) { return { q: o.quaternion.clone(), e: o.rotation.clone() }; }
+/**
+ * Devolve a rotação exata, quaternion e Euler. Escrever só o quaternion faz o three recalcular o Euler, que pode voltar
+ * como outra combinação de ângulos (y = 2,5 vira x = z = π, y = 0,64): o jogo que gira por `rotation.y` passaria a
+ * olhar para o lado errado. Quem foi escrito por último (o quaternion ou o Euler) reproduz o outro sem erro.
+ */
+function restoreRotation(o, { q, e }) {
+  o.quaternion.copy(q);
+  if (!o.rotation.equals(e)) o.rotation.copy(e);
+}
+
 /**
  * Roda `fn` com o personagem como recém-criado: ossos em repouso (posição e rotação de montagem), nós de encaixe na
  * pose do encaixe, grupo raiz na origem e sem pai, e só as peças do personagem (o que o jogo pendurou nos ossos e os
@@ -3022,7 +3550,7 @@ function insertChild(parent, child, prev) {
 function withRestPose(st, fn) {
   const { root, owned, rest, restRotation } = st;
   const saved = [];
-  const pose = (o, pos, q) => { saved.push([o, o.position.clone(), o.quaternion.clone(), o.scale.clone()]); o.position.copy(pos); if (q) o.quaternion.copy(q); else o.quaternion.identity(); o.scale.set(1, 1, 1); };
+  const pose = (o, pos, q) => { saved.push([o, o.position.clone(), saveRotation(o), o.scale.clone()]); o.position.copy(pos); if (q) o.quaternion.copy(q); else o.quaternion.identity(); o.scale.set(1, 1, 1); };
   for (const [o, pos] of rest) pose(o, pos, restRotation && restRotation.get(o));
   const attached = st.sockets ? socketNodes(st.bones || root, st.sockets) : [];
   for (const { socket, node } of attached) {
@@ -3039,13 +3567,13 @@ function withRestPose(st, fn) {
     for (let i = o.children.length - 1; i >= 0; i--) if (!ours.has(o.children[i])) detached.push([o, i, o.children.splice(i, 1)[0]]);
   });
   const parent = root.parent;
-  const rootT = [root.position.clone(), root.quaternion.clone(), root.scale.clone()];
+  const rootT = /** @type {const} */ ([root.position.clone(), saveRotation(root), root.scale.clone()]);
   root.parent = null; root.position.set(0, 0, 0); root.quaternion.identity(); root.scale.set(1, 1, 1);
   root.updateMatrixWorld(true);
   try { return fn(); } finally {
-    root.parent = parent; root.position.copy(rootT[0]); root.quaternion.copy(rootT[1]); root.scale.copy(rootT[2]);
+    root.parent = parent; root.position.copy(rootT[0]); restoreRotation(root, rootT[1]); root.scale.copy(rootT[2]);
     for (let i = detached.length - 1; i >= 0; i--) { const [o, k, c] = detached[i]; o.children.splice(k, 0, c); }
-    for (const [o, p, q, s] of saved) { o.position.copy(p); o.quaternion.copy(q); o.scale.copy(s); }
+    for (const [o, p, q, s] of saved) { o.position.copy(p); restoreRotation(o, q); o.scale.copy(s); }
     root.updateMatrixWorld(true);
   }
 }
@@ -3068,20 +3596,32 @@ function withRestPose(st, fn) {
  */
 
 /**
- * Refaz os clipes do pacote (no cache, se houver) e mantém os objetos dos que não mudaram.
+ * Refaz os clipes do pacote (no cache, se houver) e mantém os objetos dos que não mudaram. Os adiados só são criados
+ * (e comparados com o anterior) no primeiro acesso; o registro `previous` é fechado (closeClips).
  * @param {RebuildClipsOptions} options
  * @returns {{ clips: Record<string, THREE.AnimationClip>, key: string | null }} clipes novos e a chave no cache
  */
 function rebuildClips({ root, m, cfg, create, cache = null, key: keyOf, previous = {}, previousKey = null, atRest = (fn) => fn() }) {
   let base, key = null;
   atRest(() => {
-    if (cache) { const sh = cache.acquireClips(root, m, cfg, create, keyOf); base = { ...sh.clips }; key = sh.key; }
+    if (cache) { const sh = cache.acquireClips(root, m, cfg, create, keyOf); base = sh.clips; key = sh.key; }
     else base = create();
   });
   if (!cache) {   // sem cache: o clipe igual ao anterior continua o mesmo objeto (as ações do mixer seguem)
-    const old = previous || {};
-    for (const [n, c] of Object.entries(base)) if (old[n] && old[n] !== c && memoClipKey(old[n]) === memoClipKey(c)) base[n] = old[n];
+    const same = (a, b) => a === b || memoClipKey(a) === memoClipKey(b);
+    for (const n of Object.keys(base)) {
+      const old = peekClip(previous || {}, n), cell = clipCellOf(base, n);
+      if (!old) continue;
+      if (!cell) { if (same(old, base[n])) base[n] = old; continue; }
+      setClipCell(base, n, clipCell(() => {
+        const k = cell.key();
+        if (k !== undefined && k === contentKeyOf(old)) return old;   // mesma chave de conteúdo: nem cria
+        const c = cell.get();
+        return c && same(old, c) ? old : c;
+      }, () => cell.key()));
+    }
   }
+  closeClips(previous || {});
   if (previousKey) cache.releaseClips(previousKey);
   return { clips: base, key };
 }
@@ -3706,7 +4246,9 @@ const RIG_FREE_FIELDS = ['name'];
  * @property {Record<string, THREE.Mesh>} weapons malhas das armas da configuração (`config.weapons`), por encaixe
  * @property {import('./defineRig.js').Rig} rig
  * @property {import('./cache.js').CharacterCache | null} cache
- * @property {(clip: THREE.AnimationClip) => THREE.AnimationClip} addClip acrescenta (ou substitui) um clipe; sobrevive às trocas
+ * @property {import('./lazyClips.js').AddClip} addClip acrescenta (ou substitui) um clipe; sobrevive às trocas. Com
+ *   `addClip(nome, (criatura) => clipe)`, o clipe é criado no primeiro uso e de novo a cada mudança de corpo ou de armas
+ * @property {(names?: string[]) => void} prepareClips cria já os clipes citados (padrão: todos)
  * @property {(name: string) => boolean} removeClip
  * @property {(name: string) => boolean} hasClip
  * @property {(group: string, values: object, options?: RigSwapOptions) => RigSwapResult} setPart troca campos de um grupo (`rig.groups`)
@@ -3775,10 +4317,9 @@ function buildRig(rig, input = {}, { bake = 0, cache = null, sources = null, war
   /** @type {Record<string, THREE.AnimationClip>} */ let baseClips = {};
   /** @type {Record<string, THREE.AnimationClip>} */ let clips = {};
   let clipsKey = null;
-  /** @type {Map<string, THREE.AnimationClip | null>} */ const edits = new Map();   // addClip (clipe) / removeClip (null)
+  const edits = clipEdits({ clips: () => clips, base: () => baseClips, character: () => character, same: (a, b) => memoClipKey(a) === memoClipKey(b) });
 
   const atRest = (fn) => withRestPose({ root, owned, rest, restRotation, sockets, bones }, fn);
-  const applyEdits = (c) => { for (const [n, v] of edits) { if (v) c[n] = v; else delete c[n]; } return c; };
   const pathTo = (o) => { const p = []; for (let x = o; x && x !== root; x = x.parent) p.unshift(x.name); return p.join('/'); };
   const drop = (g) => { if (cc && g.userData.cacheKey) cc.geometries.release(g.userData.cacheKey); else g.dispose(); };
   const geometryOf = (part) => {
@@ -3905,7 +4446,7 @@ function buildRig(rig, input = {}, { bake = 0, cache = null, sources = null, war
     if (armed.clips || r.shapeChanged || measuresChanged || fields.some((f) => clipFields.includes(f))) {
       const made = rebuildClips({ root, m, cfg, create: () => rig.clips.create(root, m, cfg), cache: cc, key: clipKey, previous: baseClips, previousKey: clipsKey, atRest });
       baseClips = made.clips; clipsKey = made.key;
-      clips = applyEdits({ ...baseClips });
+      closeClips(clips); clips = edits.apply(copyClips(baseClips));
     }
     root.updateMatrixWorld(true);
     return { fields, ...r };
@@ -3937,14 +4478,9 @@ function buildRig(rig, input = {}, { bake = 0, cache = null, sources = null, war
       return out;
     },
     get heightMeters() { return heightMeters; },
-    addClip(clip) {
-      if (!clip || !clip.name) throw new TypeError('addClip: o clipe precisa de um nome');
-      edits.set(clip.name, clip); clips[clip.name] = clip; return clip;
-    },
-    removeClip(name) {
-      const had = character.hasClip(name);
-      edits.set(name, null); delete clips[name]; return had;
-    },
+    addClip: /** @type {any} */ (edits.add),
+    removeClip: edits.remove,
+    prepareClips(names = Object.keys(clips)) { for (const n of names) clips[n]; },
     hasClip: (name) => Object.prototype.hasOwnProperty.call(clips, name),
     setPart(group, values, options) {
       checkGroupFields(rig.groups, group, values, { free: RIG_FREE_FIELDS });
@@ -3954,10 +4490,9 @@ function buildRig(rig, input = {}, { bake = 0, cache = null, sources = null, war
       if (disposed) throw new Error('updateConfig: personagem já descartado (dispose)');
       const t0 = performance.now(), previousClips = clips;
       const r = apply(rig.normalize({ ...cfg, ...values }, options.warnings), options.sources);
-      const changedClips = changedClipNames(previousClips, clips);
-      const actions = options.mixer && changedClips.length ? swapClipActions(options.mixer, previousClips, clips, root) : null;
+      const actions = options.mixer && previousClips !== clips ? swapClipActions(options.mixer, previousClips, clips, root) : null;
       if (options.mixer) refreshMixer(options.mixer, r.moves);
-      return { fields: r.fields, parts: r.parts, meshes: r.meshes, clipsChanged: changedClips.length > 0, changedClips, clips, previousClips, actions, ms: performance.now() - t0 };
+      return clipChanges({ fields: r.fields, parts: r.parts, meshes: r.meshes, clips, previousClips, actions, ms: performance.now() - t0 });
     },
     dispose() {
       if (disposed) return;
@@ -3979,7 +4514,7 @@ function buildRig(rig, input = {}, { bake = 0, cache = null, sources = null, war
 // lod.js — níveis de detalhe por personagem (ou criatura), trocados pela distância à câmera.
 //
 //   import { buildCharacterLOD } from 'guigo-voxel-rig';
-//   const p = buildCharacterLOD((o) => criarCriatura(cfg, o), { distances: [12, 35] });   // 3 níveis: completo, ½, ¼
+//   const p = buildCharacterLOD((o) => criarCriatura(cfg, o), { distances: [40, 90] });   // 3 níveis: completo, ½, ¼
 //   cena.add(p.group);
 //   const mixer = new THREE.AnimationMixer(p.group);              // a animação vale para todos os níveis
 //   p.lod.update(camera);                                           // devolve o nível atual (0, 1, 2… ou -1 = escondido)
@@ -3992,17 +4527,30 @@ function buildRig(rig, input = {}, { bake = 0, cache = null, sources = null, war
 // Níveis 1, 2… = uma única malha por personagem (SkinnedMesh), com cada parte reduzida por Voxels.reduce(f)
 // (f = 2, 4…) e presa ao MESMO osso: os ossos são os do nível 0, então o AnimationMixer continua igual e a troca de
 // nível não interrompe a animação. Uma chamada de desenho por personagem, em vez de uma por parte.
-// Malhas sem fonte de voxels (armas, corda e flecha do arco) continuam como estão em todos os níveis.
+// Malhas sem fonte de voxels (armas, corda e flecha do arco) e as escolhidas por `keep` (o rosto do humanoide)
+// continuam como estão em todos os níveis.
+//
+// Nível pelo tamanho na tela: `distances` são metros numa câmera de referência (50° na vertical, zoom 1, corpo de até
+// 1,5 m em escala 1). Com uma câmera, update() corrige a distância pelo campo de visão, pelo zoom (uma mira aproxima),
+// pela escala do personagem e, em corpos maiores que 1,5 m, pelo tamanho. Um corpo pequeno não perde detalhe mais cedo:
+// os voxels dele têm o mesmo tamanho. Com um ponto (Vector3), valem os metros, sem correção.
+//
+// Troca suave: por `fade` segundos os dois níveis são desenhados, cada um com os pontos da tela que o outro não usa
+// (dither complementar). O tempo é do relógio, ou do `dt` passado a update(). setLevel() troca na hora.
 
 
 /**
  * @typedef {object} LODOptions
- * @property {number[]} [distances] distância (m) em que cada nível reduzido começa; o tamanho define quantos
- *   níveis há além do completo (padrão [12, 35] → 3 níveis)
+ * @property {number[]} [distances] distância (m, na câmera de referência) em que cada nível reduzido começa; o
+ *   tamanho define quantos níveis há além do completo (padrão [40, 90] → 3 níveis)
  * @property {number[]} [factors] fator de Voxels.reduce de cada nível reduzido (padrão [2, 4])
- * @property {number} [hysteresis] margem relativa da troca (padrão 0,1: entra no nível 1 a 13,2 m e volta ao 0 a 10,8 m)
+ * @property {number} [hysteresis] margem relativa da troca (padrão 0,1: entra no nível 1 a 44 m e volta ao 0 a 36 m)
  * @property {number} [hideBeyond] esconde o personagem além desta distância (padrão Infinity = nunca)
- * @property {boolean[]} [shadows] se cada nível projeta sombra (padrão [true, true, false])
+ * @property {boolean[]} [shadows] se cada nível projeta sombra (padrão [true, true, false]); vale também para as malhas
+ *   que ficam em todos os níveis (armas, rosto)
+ * @property {boolean} [screenSize] padrão true: com uma câmera, o nível considera o tamanho na tela (campo de visão, zoom,
+ *   escala e tamanho do corpo); false: só os metros até a câmera
+ * @property {number} [fade] duração (s) da transição entre níveis em update() (padrão 0,25; 0 = troca na hora)
  * @property {boolean | import('./cache.js').CharacterCache} [cache] padrão true (o cache compartilhado do módulo); false desliga
  * @property {number} [bake]
  * @property {number} [level] nível inicial (padrão 0)
@@ -4012,12 +4560,17 @@ function buildRig(rig, input = {}, { bake = 0, cache = null, sources = null, war
  * @typedef {object} CharacterLOD
  * @property {number} level nível atual (0 = completo; -1 = escondido por hideBeyond)
  * @property {number} count quantos níveis existem (completo incluído)
+ * @property {number} size maior medida do corpo (m, escala 1) ao ser criado
  * @property {number[]} distances
  * @property {number[]} triangles triângulos de cada nível (armas incluídas)
- * @property {number[]} drawCalls malhas desenhadas em cada nível (sem sombra)
- * @property {(target: THREE.Object3D | THREE.Vector3) => number} update escolhe o nível pela distância da câmera
- *   (ou de um ponto) até o personagem, com histerese; devolve o nível
- * @property {(level: number) => void} setLevel força um nível (-1 esconde); update() volta a decidir depois
+ * @property {number[]} drawCalls malhas desenhadas em cada nível (sem sombra); durante uma transição, as dos dois níveis
+ * @property {boolean} fading há uma transição em curso
+ * @property {(target: THREE.Object3D | THREE.Vector3, dt?: number) => number} update escolhe o nível pelo tamanho na tela
+ *   (câmera) ou pela distância (ponto) até o personagem, com histerese; devolve o nível. A troca é suave (`fade`), menos
+ *   na primeira chamada. `dt` (s): avança a transição por ele em vez do relógio (câmera lenta, pausa)
+ * @property {(level: number) => void} setLevel força um nível, na hora (-1 esconde); update() volta a decidir depois
+ * @property {() => void} finishTransition termina já a transição em curso
+ * @property {(target: THREE.Object3D | THREE.Vector3) => number} distanceTo distância usada na escolha (m, já corrigida)
  * @property {(distance: number) => number} levelFor nível que update() escolheria para esta distância (sem trocar)
  */
 
@@ -4029,6 +4582,11 @@ function buildRig(rig, input = {}, { bake = 0, cache = null, sources = null, war
 /**
  * @typedef {object} BuildLODOptions
  * @property {SourceVoxelizer} [voxelize] converte fontes de tipos que não são 'voxels'
+ * @property {(source: import('./cache.js').GeometrySource) => boolean} [keep] malhas que ficam inteiras em todos os níveis,
+ *   fora da redução (o rosto do humanoide): continuam sendo a malha do personagem, então trocar a geometria dela vale em
+ *   todos os níveis
+ * @property {(B: Voxels, factor: number) => Voxels} [reduceAround] reduz os voxels de um osso que tem uma malha de `keep`,
+ *   para não a cobrir nem ficar no mesmo plano: devolve voxels do tamanho ORIGINAL (não divididos por `factor`)
  */
 
 /**
@@ -4036,9 +4594,12 @@ function buildRig(rig, input = {}, { bake = 0, cache = null, sources = null, war
  * @property {THREE.Object3D} group
  * @property {import('./cache.js').CharacterCache | null} [cache]
  * @property {(values: object, options?: object) => { meshes: string[] }} [updateConfig]
+ * @property {() => void} [dispose]
  */
 
-const LOD_DEFAULTS = { distances: [12, 35], factors: [2, 4], hysteresis: 0.1, hideBeyond: Infinity, shadows: [true, true, false] };
+const LOD_DEFAULTS = { distances: [40, 90], factors: [2, 4], hysteresis: 0.1, hideBeyond: Infinity, shadows: [true, true, false], screenSize: true, fade: 0.25 };
+/** Câmera e corpo de referência de `distances`. */
+const REFERENCE_TAN = Math.tan(THREE.MathUtils.degToRad(50) / 2), REFERENCE_SIZE = 1.5;
 
 /**
  * Cria um personagem com níveis de detalhe a partir de uma função de montagem.
@@ -4061,6 +4622,7 @@ function buildCharacterLOD(build, options = {}) {
   const update = p.updateConfig;
   if (typeof update === 'function') {
     /** @type {any} */ (p).updateConfig = (values, options = {}) => {
+      lod.finishTransition();   // as malhas voltam aos seus materiais antes de a troca mexer nelas
       const src = new Map();
       const r = update(values, { ...options, all: true, sources: src });
       if (r.meshes.length) {
@@ -4076,6 +4638,8 @@ function buildCharacterLOD(build, options = {}) {
       return r;
     };
   }
+  const dispose = p.dispose;
+  if (typeof dispose === 'function') p.dispose = () => { lod.finishTransition(); dispose.call(p); };
   return Object.assign(p, { lod });
 }
 
@@ -4170,11 +4734,75 @@ function reduced(B, f) {
   return R;
 }
 
+// ======================================================================================
+// transição entre níveis
+// ======================================================================================
+// Cada malha em transição usa uma cópia do seu material que descarta parte dos pontos. As cópias ficam num estoque por
+// material: o do motor (dividido por todos os personagens) nunca muda, e o shader é compilado uma vez só.
+/** @type {WeakMap<THREE.Material, THREE.Material[]>} */
+const fadeStock = new WeakMap();
+/** @typedef {{ progress: number }} FadeState */
+
+function borrowFade(src, state, incoming) {
+  let stock = fadeStock.get(src);
+  if (!stock) fadeStock.set(src, stock = []);
+  let m = /** @type {any} */ (stock.pop());
+  if (m) m.copy(src);
+  else {
+    m = src.clone();
+    const link = m.lodFade = { state, incoming };
+    m.onBeforeCompile = (sh, renderer) => {
+      src.onBeforeCompile(sh, renderer);
+      // o valor é lido a cada desenho: a transição anda por quadro mesmo com update() chamado de vez em quando
+      sh.uniforms.uLodFade = { get value() { return link.state ? (link.incoming ? link.state.progress : -link.state.progress) : 1; } };
+      sh.fragmentShader = 'uniform float uLodFade;\n' + sh.fragmentShader.replace('void main() {', `void main() {
+        // ruído em gradiente intercalado (0..1 por ponto da tela): o nível que entra e o que sai usam pontos complementares
+        float lodDither = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
+        if (uLodFade > 0.0 ? lodDither >= uLodFade : lodDither < -uLodFade) discard;`);
+    };
+    m.customProgramCacheKey = () => src.customProgramCacheKey() + '|lod';
+  }
+  m.lodFade.state = state; m.lodFade.incoming = incoming;
+  return m;
+}
+function returnFade(src, m) { m.lodFade.state = null; fadeStock.get(src).push(m); }
+
+/**
+ * Começa a transição: `out` some enquanto `into` aparece (as malhas dos dois já visíveis). Devolve a função que a termina.
+ * @param {THREE.Mesh[]} out
+ * @param {THREE.Mesh[]} into
+ * @param {FadeState} state
+ */
+function startFade(out, into, state) {
+  /** @type {[THREE.Material, THREE.Material][]} */ const lent = [];
+  /** @type {[THREE.Mesh, any, any][]} */ const swapped = [];
+  for (const [list, incoming] of /** @type {[THREE.Mesh[], boolean][]} */ ([[out, false], [into, true]])) {
+    const made = new Map();   // uma cópia por material: as malhas do personagem a dividem
+    const faded = (src) => { let m = made.get(src); if (!m) { made.set(src, m = borrowFade(src, state, incoming)); lent.push([src, m]); } return m; };
+    for (const me of list) {
+      const own = me.material, copy = Array.isArray(own) ? own.map(faded) : faded(own);
+      me.material = copy; swapped.push([me, own, copy]);
+    }
+  }
+  return () => {
+    for (const [me, own, copy] of swapped) if (me.material === copy) me.material = own;   // o jogo pode ter posto outro
+    for (const [src, m] of lent) returnFade(src, m);
+  };
+}
+
+/** Malhas de todos os níveis cuja sombra um nível sem sombra desligou (sobrevive à troca de peças). @type {WeakSet<THREE.Mesh>} */
+const muted = new WeakSet();
+
+/** Número de cada função de redução (entra na chave do cache). */
+const reducerIds = new WeakMap();
+let reducerCount = 0;
+function reducerId(fn) { if (!reducerIds.has(fn)) reducerIds.set(fn, ++reducerCount); return reducerIds.get(fn); }
+
 /**
  * @param {LODCharacterBase} p
  * @param {Map<THREE.BufferGeometry, import('./cache.js').GeometrySource>} sources
  * @param {typeof LOD_DEFAULTS & LODOptions & BuildLODOptions} o
- * @param {object} [target] objeto que recebe o LOD (a troca de peças refaz os níveis no mesmo objeto)
+ * @param {any} [target] objeto que recebe o LOD (a troca de peças refaz os níveis no mesmo objeto)
  * @returns {CharacterLOD}
  */
 function buildLevels(p, sources, o, target = {}) {
@@ -4183,6 +4811,7 @@ function buildLevels(p, sources, o, target = {}) {
   // partes com fonte (nível 0) agrupadas por osso; o resto (armas) fica em todos os níveis
   /** @type {THREE.Mesh[]} */ const full = [];
   /** @type {THREE.Mesh[]} */ const extras = [];
+  /** @type {Set<THREE.Object3D>} */ const around = new Set();   // ossos com uma malha de `keep`
   /** @type {Map<THREE.Object3D, import('./cache.js').GeometrySource[]>} */
   const byBone = new Map();
   root.traverse((m) => {
@@ -4190,6 +4819,7 @@ function buildLevels(p, sources, o, target = {}) {
     const mesh = /** @type {THREE.Mesh} */ (m);
     const src = sources.get(/** @type {THREE.BufferGeometry} */ (mesh.geometry));
     if (!src || mesh.position.lengthSq() || mesh.quaternion.w !== 1) { extras.push(mesh); return; }   // parte sempre na origem do osso
+    if (o.keep && o.keep(src)) { extras.push(mesh); around.add(mesh.parent); return; }
     full.push(mesh);
     if (!byBone.has(mesh.parent)) byBone.set(mesh.parent, []);
     byBone.get(mesh.parent).push(src);
@@ -4205,13 +4835,14 @@ function buildLevels(p, sources, o, target = {}) {
   o.distances.forEach((_, i) => {
     const f = o.factors[i], size = S * f;
     const build = () => mergeSkinned(voxelsOf.map((B, index) => {
+      if (o.reduceAround && around.has(bones[index])) return { geometry: o.reduceAround(B, f).geometry({ size: S, origin: 'none' }), matrix: rest[index], index };
       const R = reduced(B, f);
       return { geometry: R.geometry({ size, origin: 'none' }), matrix: rest[index], index };
     }));
     let g;
     if (cache) {   // personagens idênticos dividem também os níveis reduzidos
       // chave = ossos (repouso) + chaves de conteúdo das partes de cada osso (já calculadas pelo cache)
-      const parts = bones.map((b, k) => k + '@' + rest[k].elements.join(',') + '=' + byBone.get(b).map((src) => src.key).join('+')).join(';');
+      const parts = bones.map((b, k) => k + '@' + rest[k].elements.join(',') + (o.reduceAround && around.has(b) ? 'r' + reducerId(o.reduceAround) : '') + '=' + byBone.get(b).map((src) => src.key).join('+')).join(';');
       const key = 'lod' + f + ':' + parts.length + ':' + hashText(parts);
       g = cache.geometries.get(key, build);
       g.userData.cacheKey = key;
@@ -4229,20 +4860,71 @@ function buildLevels(p, sources, o, target = {}) {
   });
 
   const count = levels.length + 1;
-  const pos = new THREE.Vector3(), here = new THREE.Vector3();
+  const pos = new THREE.Vector3(), here = new THREE.Vector3(), scale = new THREE.Vector3();
+  // tamanho do corpo (a maior medida), para a escolha pelo tamanho na tela: medido ao criar, na pose de repouso (uma
+  // troca de peças pode acontecer no meio de uma animação)
+  let size = target.size;
+  if (size === undefined) {
+    const body = new THREE.Box3(), partBox = new THREE.Box3();
+    for (const me of [...full, ...extras.filter((e) => around.has(e.parent))]) {
+      if (!me.geometry.boundingBox) me.geometry.computeBoundingBox();
+      body.union(partBox.copy(me.geometry.boundingBox).applyMatrix4(restMatrix(me.parent, root)));
+    }
+    size = body.isEmpty() ? 0 : Math.max(...body.getSize(scale).toArray());
+  }
+  const sizeFactor = Math.max(1, size / REFERENCE_SIZE);
+
+  // malhas de cada nível (as de `extras` estão em todos)
+  const meshesAt = (l) => (l < 0 ? [] : l === 0 ? full : [levels[l - 1]]);
+  const extraShadows = (on) => {
+    for (const me of extras) {
+      if (on && muted.delete(me)) me.castShadow = true;
+      else if (!on && me.castShadow) { me.castShadow = false; muted.add(me); }
+    }
+  };
+  const casts = (l) => l <= 0 || o.shadows[l] !== false;
+  /** @type {null | { from: number, state: FadeState & { advance: (dt: number) => void }, end: () => void }} */ let fade = null;
+  let placed = false;   // já houve um update(): a primeira escolha não tem transição
+  /** Deixa visível só o nível `l`. */
+  const show = (l) => {
+    for (const m of full) m.visible = l === 0;
+    levels.forEach((m, i) => { m.visible = l === i + 1; });
+    for (const m of extras) m.visible = l >= 0;
+    extraShadows(casts(l));
+  };
+  const finish = () => { if (!fade) return; fade.end(); fade = null; show(lod.level); };
+  const fadeTo = (l) => {
+    const from = lod.level;
+    let start = 0;
+    if (fade) { if (fade.from === l) start = 1 - fade.state.progress; finish(); }   // voltou atrás: segue de onde estava
+    lod.level = l;
+    const seconds = o.fade;
+    let elapsed = start * seconds, since = performance.now(), manual = false;
+    const state = {
+      get progress() { return Math.min(1, (elapsed + (manual ? 0 : (performance.now() - since) / 1000)) / seconds); },
+      start() { elapsed = start * seconds; manual = true; },   // o tempo é só o dos `dt`
+      advance(dt) { if (!manual) { elapsed = state.progress * seconds; manual = true; } elapsed += dt; },
+    };
+    const whole = from < 0 || l < 0;   // aparecer ou sumir leva junto o que está em todos os níveis
+    const out = [...meshesAt(from), ...(whole && from >= 0 ? extras : [])], into = [...meshesAt(l), ...(whole && l >= 0 ? extras : [])];
+    for (const m of [...out, ...into]) m.visible = true;
+    extraShadows(casts(from < 0 ? l : from) || casts(l < 0 ? from : l));
+    fade = { from, state, end: startFade(out, into, state) };
+  };
   const lod = Object.assign(target, {
     level: -2,
     count,
+    size,
     distances: o.distances.slice(),
     triangles: [full.reduce((s, m) => s + tris(m.geometry), 0) + extraTris, ...levels.map((l) => tris(l.geometry) + extraTris)],
     drawCalls: [full.length + extras.length, ...levels.map(() => 1 + extras.length)],
     setLevel(l) {
-      if (l === lod.level) return;
+      if (l === lod.level) { finish(); return; }
+      if (fade) { fade.end(); fade = null; }
       lod.level = l;
-      for (const m of full) m.visible = l === 0;
-      levels.forEach((m, i) => { m.visible = l === i + 1; });
-      for (const m of extras) m.visible = l >= 0;
+      show(l);
     },
+    finishTransition: finish,
     levelFor(d, from = lod.level) {
       const h = o.hysteresis, cut = [...o.distances, o.hideBeyond];   // cut[i] = começo do nível i + 1 (o último esconde)
       let l = from < 0 ? (from === -1 ? count : 0) : from;
@@ -4253,13 +4935,26 @@ function buildLevels(p, sources, o, target = {}) {
       }
       return l === count ? -1 : l;
     },
-    update(target) {
+    distanceTo(target) {
       if (target.isObject3D) target.getWorldPosition(pos); else pos.copy(target);
-      here.setFromMatrixPosition(root.matrixWorld);
-      lod.setLevel(lod.levelFor(pos.distanceTo(here)));
+      let d = pos.distanceTo(here.setFromMatrixPosition(root.matrixWorld));
+      if (!o.screenSize || !target.isCamera) return d;
+      const zoom = target.zoom || 1;
+      if (target.isPerspectiveCamera) d *= Math.tan(THREE.MathUtils.degToRad(target.fov) / 2) / zoom / REFERENCE_TAN;
+      else if (target.isOrthographicCamera) d = (target.top - target.bottom) / zoom / 2 / REFERENCE_TAN;   // a distância em que a câmera de referência veria a mesma altura
+      const k = scale.setFromMatrixScale(root.matrixWorld);
+      return d / (Math.max(k.x, k.y, k.z, 1e-6) * sizeFactor);
+    },
+    update(target, dt) {
+      if (fade && dt !== undefined) fade.state.advance(dt);
+      if (fade && fade.state.progress >= 1) finish();
+      const l = lod.levelFor(lod.distanceTo(target));
+      if (l !== lod.level) { if (placed && o.fade > 0) { fadeTo(l); if (dt !== undefined) fade.state.start(); } else lod.setLevel(l); }
+      placed = true;
       return lod.level;
     },
   });
+  Object.defineProperty(lod, 'fading', { configurable: true, enumerable: true, get: () => !!fade });
   lod.setLevel(o.level ?? 0);
   return lod;
 }

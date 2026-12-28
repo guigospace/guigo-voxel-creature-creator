@@ -11,7 +11,7 @@ const RIG = 'node_modules/guigo-voxel-rig/src/';
 // A ordem importa: uma `const` só existe depois de avaliada (defineRig antes dos tipos, que o chamam ao carregar).
 const libs = [
   MOTOR + 'colors.js', MOTOR + 'voxel.js', MOTOR + 'lod.js', MOTOR + 'cache.js', MOTOR + 'objects.js',
-  RIG + 'common.js', RIG + 'animations.js', RIG + 'weaponMesh.js', RIG + 'archetypes.js', RIG + 'sockets.js', RIG + 'weapons.js', RIG + 'basicWeapons.js',
+  RIG + 'common.js', RIG + 'lazyClips.js', RIG + 'animations.js', RIG + 'weaponMesh.js', RIG + 'archetypes.js', RIG + 'sockets.js', RIG + 'weapons.js', RIG + 'basicWeapons.js',
   RIG + 'weaponDepth.js', RIG + 'validation.js', RIG + 'cache.js', RIG + 'swap.js', RIG + 'defineRig.js', RIG + 'buildRig.js', RIG + 'lod.js',
   'src/weapons.js', 'src/creature.js',
   'src/types/quadruped.js', 'src/types/dragon.js', 'src/types/bird.js', 'src/types/serpent.js', 'src/types/octopus.js',

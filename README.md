@@ -46,9 +46,9 @@ three (0.170 a 0.187), o motor e o rig são `peerDependencies`: o projeto fica c
 ```json
 "dependencies": {
   "three": "0.187.0",
-  "guigo-voxel-engine": "github:guigospace/guigo-voxel-engine#v0.3.0",
-  "guigo-voxel-rig": "github:guigospace/guigo-voxel-rig#v0.3.1",
-  "guigo-voxel-creature-creator": "github:guigospace/guigo-voxel-creature-creator#v0.1.0"
+  "guigo-voxel-engine": "github:guigospace/guigo-voxel-engine#v0.4.0",
+  "guigo-voxel-rig": "github:guigospace/guigo-voxel-rig#v0.4.0",
+  "guigo-voxel-creature-creator": "github:guigospace/guigo-voxel-creature-creator#v0.2.0"
 }
 ```
 
